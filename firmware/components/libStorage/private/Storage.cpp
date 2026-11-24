@@ -4,6 +4,7 @@
 #include "components/libStorage/public/Storage.h"
 #include "components/libComponentHandler/public/ComponentHandler.h"
 #include "components/libUtils/public/defines.h"
+#include "components/libUtils/public/firmwareUtils.h"
 
 #include <cerrno>
 #include <cinttypes>
@@ -15,6 +16,8 @@
 #include "driver/spi_common.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "sdmmc_cmd.h"
@@ -23,13 +26,14 @@ namespace FIRMWARE {
 namespace STORAGE {
 
 namespace {
-constexpr const char *TAG          = "Storage";
-constexpr const char *kMountPoint  = "/sdcard";
-constexpr const char *kFileActive  = "/sdcard/buffer.csv";
-constexpr const char *kFileRot1    = "/sdcard/buffer.1.csv";
-constexpr const char *kFileRot2    = "/sdcard/buffer.2.csv";
-constexpr const char *kNvsNs       = "storage";
-constexpr const char *kNvsKeySeq   = "last_seq";
+constexpr const char *TAG           = "Storage";
+constexpr const char *kMountPoint   = "/sdcard";
+constexpr const char *kFileActive   = "/sdcard/buffer.csv";
+constexpr const char *kFileRot1     = "/sdcard/buffer.1.csv";
+constexpr const char *kFileRot2     = "/sdcard/buffer.2.csv";
+constexpr const char *kNvsNs        = "storage";
+constexpr const char *kNvsKeySeq    = "last_seq";
+constexpr const char *kNvsKeyAckSeq = "last_ack_seq";
 } // namespace
 
 
@@ -54,10 +58,19 @@ Storage::~Storage() {
         nvs_close(_nvsHandle);
         _nvsHandle = 0;
     }
+    if (_mutex != nullptr) {
+        vSemaphoreDelete(static_cast<SemaphoreHandle_t>(_mutex));
+        _mutex = nullptr;
+    }
 }
 
 bool
 Storage::init() {
+    _mutex = static_cast<void *>(xSemaphoreCreateMutex());
+    if (_mutex == nullptr) {
+        ESP_LOGE(TAG, "init - Failed to create storage mutex");
+        return false;
+    }
     if (!initNvs()) {
         return false;
     }
@@ -74,6 +87,10 @@ Storage::init() {
 
 bool
 Storage::initNvs() {
+    if (!UTILS::FirmwareUtils::initNVS()) {
+        return false;
+    }
+
     nvs_handle_t handle = 0;
     esp_err_t err = nvs_open(kNvsNs, NVS_READWRITE, &handle);
     if (err != ESP_OK) {
@@ -87,33 +104,43 @@ Storage::initNvs() {
     if (err == ESP_OK) {
         _persistedSeq = savedSeq;
         _nextSeq      = savedSeq;
-        ESP_LOGI(TAG, "initNvs - Recovered last persisted seq: %" PRIu32, _persistedSeq);
     } else if (err == ESP_ERR_NVS_NOT_FOUND) {
         _persistedSeq = 0;
         _nextSeq      = 0;
-        ESP_LOGI(TAG, "initNvs - No saved seq found, starting at 0");
     } else {
-        ESP_LOGE(TAG, "initNvs - nvs_get_u32 failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "initNvs - Failed reading %s: %s", kNvsKeySeq, esp_err_to_name(err));
         return false;
     }
 
+    uint32_t savedAckSeq = 0;
+    err = nvs_get_u32(handle, kNvsKeyAckSeq, &savedAckSeq);
+    if (err == ESP_OK) {
+        _ackedSeq = savedAckSeq;
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        _ackedSeq = 0;
+    } else {
+        ESP_LOGE(TAG, "initNvs - Failed reading %s: %s", kNvsKeyAckSeq, esp_err_to_name(err));
+        return false;
+    }
+
+    ESP_LOGI(TAG, "initNvs - Recovered last_seq=%" PRIu32 ", last_ack_seq=%" PRIu32 " (unacked=%" PRIu32 ")",
+             _persistedSeq, _ackedSeq, unackedCount());
     return true;
 }
 
 bool
-Storage::persistSeqToNvs(uint32_t seq) {
+Storage::persistU32ToNvs(const char *key, uint32_t value) {
     auto handle = static_cast<nvs_handle_t>(_nvsHandle);
-    esp_err_t err = nvs_set_u32(handle, kNvsKeySeq, seq);
+    esp_err_t err = nvs_set_u32(handle, key, value);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "persistSeqToNvs - nvs_set_u32 failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "persistU32ToNvs - nvs_set_u32(%s) failed: %s", key, esp_err_to_name(err));
         return false;
     }
     err = nvs_commit(handle);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "persistSeqToNvs - nvs_commit failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "persistU32ToNvs - nvs_commit(%s) failed: %s", key, esp_err_to_name(err));
         return false;
     }
-    _persistedSeq = seq;
     return true;
 }
 
@@ -121,7 +148,7 @@ bool
 Storage::mountSdCard() {
     esp_vfs_fat_sdmmc_mount_config_t mountConfig = {};
     mountConfig.format_if_mount_failed = false;
-    mountConfig.max_files              = 5;
+    mountConfig.max_files              = 6;
     mountConfig.allocation_unit_size   = 16 * 1024;
     mountConfig.disk_status_check_enable = false;
     mountConfig.use_one_fat            = false;
@@ -212,7 +239,6 @@ Storage::rotateIfNeeded() {
         _activeFile = nullptr;
     }
 
-    // Ring policy: drop oldest (buffer.2.csv), shift buffer.1 -> buffer.2, active -> buffer.1
     unlink(kFileRot2);
     rename(kFileRot1, kFileRot2);
     if (rename(kFileActive, kFileRot1) != 0) {
@@ -229,13 +255,16 @@ Storage::nextSeq() {
 
 bool
 Storage::appendReading(const reading_t &reading) {
-    if (!_isMounted) {
+    if (!_isMounted || _mutex == nullptr) {
         return false;
     }
+
+    xSemaphoreTake(static_cast<SemaphoreHandle_t>(_mutex), portMAX_DELAY);
 
     rotateIfNeeded();
 
     if (_activeFile == nullptr && !openActiveFile()) {
+        xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
         return false;
     }
 
@@ -252,16 +281,95 @@ Storage::appendReading(const reading_t &reading) {
         reading.flags
     );
 
-    if (written <= 0) {
-        ESP_LOGE(TAG, "appendReading - Write failed for seq=%" PRIu32, reading.seq);
+    if (written <= 0 || std::fflush(activeFile) != 0) {
+        ESP_LOGE(TAG, "appendReading - Write/flush failed for seq=%" PRIu32, reading.seq);
+        xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
         return false;
     }
 
-    std::fflush(activeFile);
     fsync(fileno(activeFile));
+    xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
 
-    // Commit sequence to NVS AFTER SD flush so reboot never causes duplicates or gaps
-    return persistSeqToNvs(reading.seq);
+    if (persistU32ToNvs(kNvsKeySeq, reading.seq)) {
+        _persistedSeq = reading.seq;
+        return true;
+    }
+    return false;
+}
+
+bool
+Storage::commitAckedSeq(uint32_t seq) {
+    if (seq <= _ackedSeq) {
+        return true; // Already acked
+    }
+    if (persistU32ToNvs(kNvsKeyAckSeq, seq)) {
+        _ackedSeq = seq;
+        return true;
+    }
+    return false;
+}
+
+size_t
+Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuffer, size_t maxCount) {
+    if (maxCount == 0) {
+        return 0;
+    }
+
+    std::FILE *fp = std::fopen(path, "r");
+    if (fp == nullptr) {
+        return 0; // Rotated archive does not exist yet
+    }
+
+    size_t count = 0;
+    char line[160];
+    while (count < maxCount && std::fgets(line, sizeof(line), fp) != nullptr) {
+        reading_t r{};
+        const int parsed = std::sscanf(
+            line,
+            "%" SCNu32 ",%" SCNu32 ",%f,%f,%f,%f,0x%" SCNx32,
+            &r.seq,
+            &r.timestamp_ms,
+            &r.temp,
+            &r.hum,
+            &r.pressure,
+            &r.moisture,
+            &r.flags
+        );
+        if (parsed == 7 && r.seq > afterSeq) {
+            outBuffer[count++] = r;
+        }
+    }
+
+    std::fclose(fp);
+    return count;
+}
+
+size_t
+Storage::readUnackedChunk(uint32_t afterSeq, reading_t *outBuffer, size_t maxCount) {
+    if (!_isMounted || _mutex == nullptr || outBuffer == nullptr || maxCount == 0) {
+        return 0;
+    }
+
+    xSemaphoreTake(static_cast<SemaphoreHandle_t>(_mutex), portMAX_DELAY);
+
+    // Flush active file so any buffered stdio bytes are visible to fopen("r")
+    if (_activeFile != nullptr) {
+        std::fflush(static_cast<FILE *>(_activeFile));
+    }
+
+    size_t total = 0;
+    const char *filesOldestFirst[] = {kFileRot2, kFileRot1, kFileActive};
+
+    for (const char *path : filesOldestFirst) {
+        if (total >= maxCount) {
+            break;
+        }
+        const uint32_t cursorSeq = (total > 0) ? outBuffer[total - 1].seq : afterSeq;
+        total += readFileAfterSeq(path, cursorSeq, outBuffer + total, maxCount - total);
+    }
+
+    xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
+    return total;
 }
 
 } // namespace STORAGE

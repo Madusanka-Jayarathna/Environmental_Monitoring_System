@@ -33,24 +33,34 @@ public:
     uint32_t nextSeq();
     bool appendReading(const reading_t &reading);
 
+    bool commitAckedSeq(uint32_t seq);
+    size_t readUnackedChunk(uint32_t afterSeq, reading_t *outBuffer, size_t maxCount);
+
     uint32_t lastPersistedSeq() const { return _persistedSeq; }
+    uint32_t lastAckedSeq() const { return _ackedSeq; }
+    uint32_t unackedCount() const {
+        return (_persistedSeq > _ackedSeq) ? (_persistedSeq - _ackedSeq) : 0;
+    }
     bool isMounted() const { return _isMounted; }
 
 private:
     bool initNvs();
-    bool persistSeqToNvs(uint32_t seq);
+    bool persistU32ToNvs(const char *key, uint32_t value);
     bool mountSdCard();
     bool openActiveFile();
     void rotateIfNeeded();
+    size_t readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuffer, size_t maxCount);
 
 private:
     Option          _opt;
-    uint32_t        _nvsHandle = 0;
-    uint32_t        _nextSeq = 0;
-    uint32_t        _persistedSeq = 0;
-    bool            _isMounted = false;
-    void            *_activeFile = nullptr;
-    void            *_card = nullptr;
+    void             *_mutex        = nullptr;
+    uint32_t          _nvsHandle    = 0;
+    uint32_t          _nextSeq      = 0;
+    uint32_t          _persistedSeq = 0;
+    uint32_t          _ackedSeq     = 0;
+    bool              _isMounted    = false;
+    void             *_activeFile   = nullptr;
+    void             *_card         = nullptr;
 };
 
 } // namespace STORAGE

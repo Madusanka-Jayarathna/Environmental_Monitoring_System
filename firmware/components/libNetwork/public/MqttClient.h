@@ -16,7 +16,7 @@ public:
         const char  *_mqttBrokerURL = MQTT_BROKER_URL; // Laptop IP on hotspot/LAN
         const char  *_nodeId        = MQTT_NODE;
         const char  *_publishTopic  = "farm/node1/readings";
-        uint32_t    _keepaliveSec   = 30;
+        uint32_t    _keepaliveSec   = 15;
     };
 
 public:
@@ -33,12 +33,12 @@ public:
     bool start();
     bool stop();
     bool isConnected() const;
+    uint32_t connectCount() const;
 
     /**
-     * @brief Publish a JSON payload with QoS 1.
-     * @return MQTT message ID (>= 0) on enqueue success, or -1 on failure.
+     * @brief Publish JSON with QoS 1 and block until broker PUBACK arrives (or timeout/disconnect).
      */
-    int publishJson(const char *jsonPayload, int qos = 1);
+    bool publishJsonAndWaitAck(const char *jsonPayload, uint32_t ackTimeoutMs = 3000);
 
 private:
     Option      _opt;

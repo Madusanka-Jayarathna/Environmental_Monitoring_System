@@ -4,6 +4,9 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "mqtt_client.h"
 #include "components/libNetwork/public/MqttClient.h"
 
@@ -13,8 +16,12 @@ namespace NETWORK {
 struct MqttClientImpl {
     MqttClient::Option          _opt{};
     esp_mqtt_client_handle_t    _client = nullptr;
+    SemaphoreHandle_t           _pubackSem = nullptr;
     std::atomic<bool>           _connected{false};
     std::atomic<bool>           _started{false};
+    std::atomic<uint32_t>       _connectCount{0};
+    std::atomic<int>            _pendingMsgId{-1};
+    std::atomic<int>            _lastAckedMsgId{-1};
 
     static void onMqttEvent(void *handlerArgs, esp_event_base_t base, int32_t eventId, void *eventData);
 };

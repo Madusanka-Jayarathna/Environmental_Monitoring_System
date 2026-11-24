@@ -5,6 +5,7 @@
 #include "components/libNetwork/private/MqttClientImpl.h"
 
 #include "esp_log.h"
+#include "freertos/task.h"
 
 namespace FIRMWARE {
 namespace NETWORK {
@@ -24,16 +25,20 @@ MqttClientImpl::onMqttEvent(void *handlerArgs, esp_event_base_t base, int32_t ev
     switch (static_cast<esp_mqtt_event_id_t>(eventId)) {
         case MQTT_EVENT_CONNECTED:
             impl->_connected.store(true);
-            ESP_LOGI(TAG, "MQTT state: CONNECTED to %s", impl->_opt._mqttBrokerURL);
+            impl->_connectCount.fetch_add(1);
+            ESP_LOGI(TAG, "MQTT_EVENT_CONNECTED (session #%" PRIu32 ")", impl->_connectCount.load());
             break;
 
         case MQTT_EVENT_DISCONNECTED:
             impl->_connected.store(false);
-            ESP_LOGW(TAG, "MQTT state: DISCONNECTED");
+            ESP_LOGW(TAG, "MQTT_EVENT_DISCONNECTED");
             break;
 
         case MQTT_EVENT_PUBLISHED:
-            ESP_LOGD(TAG, "MQTT PUBACK received for msg_id=%d", event->msg_id);
+            impl->_lastAckedMsgId.store(event->msg_id);
+            if (impl->_pubackSem != nullptr && event->msg_id == impl->_pendingMsgId.load()) {
+                xSemaphoreGive(impl->_pubackSem);
+            }
             break;
 
         case MQTT_EVENT_ERROR:
@@ -54,6 +59,9 @@ MqttClient::~MqttClient() {
             esp_mqtt_client_stop(impl->_client);
             esp_mqtt_client_destroy(impl->_client);
         }
+        if (impl->_pubackSem != nullptr) {
+            vSemaphoreDelete(impl->_pubackSem);
+        }
         delete impl;
         _impl = nullptr;
     }
@@ -63,16 +71,22 @@ bool
 MqttClient::init() {
     auto *impl = new MqttClientImpl();
     impl->_opt = _opt;
+    impl->_pubackSem = xSemaphoreCreateBinary();
+    if (impl->_pubackSem == nullptr) {
+        delete impl;
+        return false;
+    }
 
     esp_mqtt_client_config_t mqttCfg = {};
     mqttCfg.broker.address.uri                  = _opt._mqttBrokerURL;
     mqttCfg.session.keepalive                   = static_cast<int>(_opt._keepaliveSec);
-    mqttCfg.network.reconnect_timeout_ms        = 3000;
-    mqttCfg.network.timeout_ms                  = 5000;
+    mqttCfg.network.reconnect_timeout_ms        = 2000;
+    mqttCfg.network.timeout_ms                  = 3000;
 
     impl->_client = esp_mqtt_client_init(&mqttCfg);
     if (impl->_client == nullptr) {
         ESP_LOGE(TAG, "init - Failed to initialize esp_mqtt_client");
+        vSemaphoreDelete(impl->_pubackSem);
         delete impl;
         return false;
     }
@@ -81,6 +95,7 @@ MqttClient::init() {
                                        &MqttClientImpl::onMqttEvent, impl) != ESP_OK) {
         ESP_LOGE(TAG, "init - Failed to register MQTT event handler");
         esp_mqtt_client_destroy(impl->_client);
+        vSemaphoreDelete(impl->_pubackSem);
         delete impl;
         return false;
     }
@@ -128,21 +143,47 @@ MqttClient::isConnected() const {
     return (impl != nullptr) && impl->_connected.load();
 }
 
-int
-MqttClient::publishJson(const char *jsonPayload, int qos) {
+uint32_t
+MqttClient::connectCount() const {
+    auto *impl = static_cast<MqttClientImpl *>(_impl);
+    return (impl != nullptr) ? impl->_connectCount.load() : 0;
+}
+
+bool
+MqttClient::publishJsonAndWaitAck(const char *jsonPayload, uint32_t ackTimeoutMs) {
     auto *impl = static_cast<MqttClientImpl *>(_impl);
     if (impl == nullptr || impl->_client == nullptr || !impl->_connected.load() || jsonPayload == nullptr) {
-        return -1;
+        return false;
     }
 
-    return esp_mqtt_client_publish(
+    // Drain any stale semaphore token before publishing
+    xSemaphoreTake(impl->_pubackSem, 0);
+    impl->_lastAckedMsgId.store(-1);
+
+    const int msgId = esp_mqtt_client_publish(
         impl->_client,
         _opt._publishTopic,
         jsonPayload,
         0,    // 0 = compute length automatically via strlen
-        qos,  // QoS 1 (at-least-once)
+        1,    // QoS 1 (at-least-once)
         0     // retain = 0
     );
+
+    if (msgId < 0) {
+        return false;
+    }
+
+    impl->_pendingMsgId.store(msgId);
+
+    // Handle race where PUBACK arrived immediately inside esp_mqtt_client_publish
+    if (impl->_lastAckedMsgId.load() == msgId) {
+        impl->_pendingMsgId.store(-1);
+        return true;
+    }
+
+    const bool acked = (xSemaphoreTake(impl->_pubackSem, pdMS_TO_TICKS(ackTimeoutMs)) == pdTRUE);
+    impl->_pendingMsgId.store(-1);
+    return acked;
 }
 
 } // namespace NETWORK

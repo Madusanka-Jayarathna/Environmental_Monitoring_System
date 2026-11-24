@@ -1,0 +1,9 @@
+idf.py build
+idf.py -p <port> flash monitor
+
+colima start
+docker compose up -d
+docker exec -it env_mon_mosquitto mosquitto_sub -h localhost -t 'farm/#' -v
+docker exec -it env_mon_postgres psql -U env_user -d env_monitoring -c "SELECT * FROM readings ORDER BY seq DESC LIMIT 5;"
+localhost:8000/readings?limit=50
+
