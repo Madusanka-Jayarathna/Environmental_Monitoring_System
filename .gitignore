@@ -16,6 +16,7 @@ dependencies.lock
 *.log
 logs/
 .cache/
+__pycache__/
 
 ### Build & Output Directories ###
 bin/

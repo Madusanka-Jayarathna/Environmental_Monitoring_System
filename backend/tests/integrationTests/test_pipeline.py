@@ -1,5 +1,8 @@
 import json
+import os
 import time
+import asyncio
+import websockets
 import paho.mqtt.publish as publish
 import psycopg
 from app.core.config import settings
@@ -124,3 +127,51 @@ def test_b3_anomaly_reading_creates_single_event_even_on_replay(dbConn: psycopg.
         cur.execute("SELECT COUNT(*) FROM events WHERE node = %s AND type = 'ANOMALY';", (node,))
         event_count = cur.fetchone()[0]
     assert event_count == 1
+
+def test_b5_websocket_livefeed(dbConn: psycopg.Connection) -> None:
+    node = "test_node_ws"
+    seq = 303
+    uri = os.getenv("WS_URL", "ws://localhost:8000/ws")
+
+    async def _awaitReading() -> dict:
+        async with websockets.connect(uri) as ws:
+            # Subscribe before publishing so the broadcast cannot be missed.
+            publish.single(
+                topic=f"farm/{node}/readings",
+                payload=json.dumps(
+                    {
+                        "node": node,
+                        "seq": seq,
+                        "temp": 39.5,
+                        "hum": 22.0,
+                        "pressure": 1012.4,
+                        "moisture": 12.0,
+                        "anomaly": True,
+                        "score": 0.91,
+                    }
+                ),
+                qos=1,
+                hostname=settings.mqtt_broker_host,
+                port=settings.mqtt_broker_port,
+            )
+            deadline = time.monotonic() + 5.0
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError(f"WebSocket did not deliver reading node={node} seq={seq}")
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    raise AssertionError(f"WebSocket did not deliver reading node={node} seq={seq}")
+                msg = json.loads(raw)
+                data = msg.get("data", {})
+                if msg.get("type") == "reading" and data.get("node") == node and data.get("seq") == seq:
+                    return msg
+
+    msg = asyncio.run(_awaitReading())
+    assert msg["type"] == "reading"
+    assert msg["data"]["node"] == node
+    assert msg["data"]["seq"] == seq
+    assert msg["data"]["anomaly"] is True
+
+

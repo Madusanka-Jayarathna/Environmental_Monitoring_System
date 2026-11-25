@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from app.core.config import settings
 from app.core.database import getDbConnection
 from app.models.reading import ReadingPayload
+from app.services.ws_manager import ws_manager
 
 logger = logging.getLogger("mqtt_ingestor")
 
@@ -66,8 +67,12 @@ class MQTTIngestor:
         """
         insert_event_sql = """
             INSERT INTO events (node, ts, type, detail)
-            VALUES (%s, %s, %s, %s);
+            VALUES (%s, %s, %s, %s)
+            RETURNING id;
         """
+
+        eventId: int | None = None
+        detail: str | None = None
 
         with getDbConnection() as conn:
             with conn.cursor() as cur:
@@ -93,12 +98,53 @@ class MQTTIngestor:
                         f"Anomaly detected (score={reading.score:.2f}): "
                         f"T={reading.temp:.1f}C, H={reading.hum:.1f}%, M={reading.moisture:.1f}%"
                     )
-                    cur.execute(insert_event_sql, (reading.node, reading.ts, "ANOMALY", detail))
+                    cur.execute(
+                        insert_event_sql, 
+                        (
+                            reading.node, 
+                            reading.ts, 
+                            "ANOMALY", 
+                            detail
+                        ),
+                    )
+                    eventRow = cur.fetchone()
+                    eventId = eventRow[0] if eventRow else None
 
             conn.commit()
 
         if inserted is not None:
             logger.info("Inserted reading node=%s seq=%d anomaly=%s", reading.node, reading.seq, reading.anomaly)
+
+            ws_manager.broadcastFromThread(
+                {
+                    "type": "reading",
+                    "data": {
+                        "node": reading.node,
+                        "seq": reading.seq,
+                        "ts": reading.ts.isoformat(),
+                        "temp": reading.temp,
+                        "hum": reading.hum,
+                        "pressure": reading.pressure,
+                        "moisture": reading.moisture,
+                        "anomaly": reading.anomaly,
+                        "score": reading.score,
+                    },
+                }
+            )
+
+            if eventId is not None:
+                ws_manager.broadcastFromThread(
+                    {
+                        "type": "event",
+                        "data": {
+                            "id": eventId,
+                            "node": reading.node,
+                            "ts": reading.ts.isoformat(),
+                            "type": "ANOMALY",
+                            "detail": detail,
+                        },
+                    }
+                )
         else:
             logger.info("Duplicate ignored: node=%s seq=%d", reading.node, reading.seq)
 

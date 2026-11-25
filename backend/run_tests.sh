@@ -15,4 +15,4 @@ docker exec env_mon_api pytest tests/api
 echo "=== 4. Running Integration Tests (B1+B3 live Mosquitto -> Postgres) ==="
 docker exec env_mon_api pytest tests/integrationTests
 
-echo "=== All backend tests (B1-B3) passed! ==="
+echo "=== All backend tests (B1-B5) passed! ==="

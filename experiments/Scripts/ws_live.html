@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Live Sensor Feed — WS Probe</title>
+  <style>
+    body { font-family: monospace; background: #111; color: #eee; padding: 20px; }
+    h2   { color: #4fc; }
+    #status { margin-bottom: 12px; font-size: 0.9em; }
+    .ok  { color: #4fc; }
+    .err { color: #f55; }
+    #log { height: 80vh; overflow-y: auto; border: 1px solid #333; padding: 10px; }
+    .reading { color: #8df; }
+    .event   { color: #fa0; font-weight: bold; }
+    .pong    { color: #888; }
+    .ts      { color: #555; font-size: 0.85em; }
+    pre      { margin: 0 0 8px; }
+  </style>
+</head>
+<body>
+  <h2>🌿 Live Sensor WebSocket Feed</h2>
+  <div id="status">Connecting…</div>
+  <div id="log"></div>
+
+<script>
+  const WS_URL = "ws://localhost:8000/ws";
+  const status = document.getElementById("status");
+  const log    = document.getElementById("log");
+
+  function append(cls, label, obj) {
+    const ts   = new Date().toLocaleTimeString();
+    const pre  = document.createElement("pre");
+    pre.className = cls;
+    pre.textContent = `[${ts}] ${label}\n` + JSON.stringify(obj, null, 2);
+    log.prepend(pre);          // newest at the top
+  }
+
+  function connect() {
+    const ws = new WebSocket(WS_URL);
+
+    ws.onopen = () => {
+      status.innerHTML = '<span class="ok">● Connected to ' + WS_URL + '</span>';
+      // Send a ping every 20 s to keep the connection alive
+      setInterval(() => ws.readyState === 1 && ws.send("ping"), 20000);
+    };
+
+    ws.onmessage = ({ data }) => {
+      let msg;
+      try { msg = JSON.parse(data); } catch { return; }
+
+      if (msg.type === "reading") append("reading", "📡 READING", msg.data);
+      else if (msg.type === "event") append("event", "⚠️ ANOMALY EVENT", msg.data);
+      else if (msg.type === "pong")  append("pong",  "🏓 pong", msg);
+      else                           append("",      msg.type, msg);
+    };
+
+    ws.onclose = () => {
+      status.innerHTML = '<span class="err">● Disconnected — retrying in 3 s…</span>';
+      setTimeout(connect, 3000);   // auto-reconnect
+    };
+
+    ws.onerror = (e) => {
+      status.innerHTML = '<span class="err">● Connection error</span>';
+    };
+  }
+
+  connect();
+</script>
+</body>
+</html>

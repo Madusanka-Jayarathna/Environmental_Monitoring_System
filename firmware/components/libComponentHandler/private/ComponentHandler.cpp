@@ -39,6 +39,7 @@ bool publishReadingWithAck(FIRMWARE::NETWORK::MqttClient *mqtt, FIRMWARE::STORAG
     cJSON_AddNumberToObject(root, "seq", static_cast<double>(reading.seq));
     cJSON_AddNumberToObject(root, "temp", static_cast<double>(reading.temp));
     cJSON_AddNumberToObject(root, "hum", static_cast<double>(reading.hum));
+    cJSON_AddNumberToObject(root, "pressure", static_cast<double>(reading.pressure));
     cJSON_AddNumberToObject(root, "moisture", static_cast<double>(reading.moisture));
     cJSON_AddBoolToObject(root, "anomaly", (reading.flags & (1 << 2)) != 0);
     cJSON_AddNumberToObject(root, "score", 0.0);

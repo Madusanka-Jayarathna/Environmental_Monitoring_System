@@ -1,9 +1,12 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
 from fastapi import FastAPI, Query
+from app.api.ws import router as ws_router
 from app.services.mqtt_ingestor import mqtt_ingestor
 from app.core.database import getDbConnection
+from app.services.ws_manager import ws_manager
 
 logging.basicConfig(
     level=logging.INFO,
@@ -13,6 +16,7 @@ logging.basicConfig(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    ws_manager.setEventLoop(asyncio.get_running_loop())
     mqtt_ingestor.start()
     yield
     mqtt_ingestor.stop()
@@ -20,9 +24,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="Edge-First Environmental Monitoring API",
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
+
+app.include_router(ws_router)
 
 
 @app.get("/health")

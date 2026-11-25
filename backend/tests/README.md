@@ -40,6 +40,16 @@ Code Testing (no need for running)
         (terminal 2) docker exec -it env_mon_mosquitto mosquitto_pub -h localhost -t "farm/node1/readings" -q 1 -m '{"node":"node1","seq":1,"temp":26.4,"hum":58.2,"pressure":1014.0,"moisture":42.5,"anomaly":false,"score":0.12}'
         (terminal 2) docker exec -it env_mon_postgres psql -U env_user -d env_monitoring -c "SELECT COUNT(*) FROM readings WHERE node='node1' AND seq=1;"
 
+    Test F : Verify websocket
+        (terminal 1)  python3 ../experiments/Scripts/ws_probe.py
+        (terminal 2)  docker exec -it env_mon_mosquitto mosquitto_pub -h localhost -t "farm/node1/readings" -q 1 -m '{"node":"node1","seq":999993,"temp":39.5,"hum":22.0,"pressure":1012.4,"moisture":12.0,"anomaly":false,"score":0.91}'
+
+        (terminal 1) immediately should show
+
+        or 
+
+        open -a "Safari" /Users/madusanka/Projects/Environmental_Monitoring_System/experiments/Scripts/ws_live.html --> should show immediate update when firmware generate data
+
 
 
 
