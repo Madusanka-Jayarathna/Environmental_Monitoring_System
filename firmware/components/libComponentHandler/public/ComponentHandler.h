@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include "components/libUtils/public/defines.h"
 
 struct i2c_master_bus_t;
@@ -18,14 +19,42 @@ typedef struct QueueDefinition* QueueHandle_t;
 
 namespace FIRMWARE {
 
+struct metric_t {
+    char  key[16];
+    float value;
+};
+
 struct reading_t {
+    static constexpr size_t kMaxMetrics = 12;
+
     uint32_t seq;
     uint32_t timestamp_ms;
-    float    temp;
-    float    hum;
-    float    pressure;
-    float    moisture;
     uint32_t flags;
+    uint8_t  metricCount;
+    metric_t metrics[kMaxMetrics];
+
+    bool addMetric(const char *key, float value) {
+        if (metricCount >= kMaxMetrics || key == nullptr) {
+            return false;
+        }
+        std::strncpy(metrics[metricCount].key, key, sizeof(metrics[metricCount].key) - 1);
+        metrics[metricCount].key[sizeof(metrics[metricCount].key) - 1] = '\0';
+        metrics[metricCount].value = value;
+        ++metricCount;
+        return true;
+    }
+
+    float getMetric(const char *key, float fallback = 0.0f) const {
+        if (key == nullptr) {
+            return fallback;
+        }
+        for (uint8_t i = 0; i < metricCount; ++i) {
+            if (std::strcmp(metrics[i].key, key) == 0) {
+                return metrics[i].value;
+            }
+        }
+        return fallback;
+    }
 };
 
 class ComponentHandler {

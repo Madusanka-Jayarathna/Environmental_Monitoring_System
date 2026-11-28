@@ -37,10 +37,14 @@ bool publishReadingWithAck(FIRMWARE::NETWORK::MqttClient *mqtt, FIRMWARE::STORAG
 
     cJSON_AddStringToObject(root, "node", mqtt->opt()._nodeId);
     cJSON_AddNumberToObject(root, "seq", static_cast<double>(reading.seq));
-    cJSON_AddNumberToObject(root, "temp", static_cast<double>(reading.temp));
-    cJSON_AddNumberToObject(root, "hum", static_cast<double>(reading.hum));
-    cJSON_AddNumberToObject(root, "pressure", static_cast<double>(reading.pressure));
-    cJSON_AddNumberToObject(root, "moisture", static_cast<double>(reading.moisture));
+
+    cJSON *metricsObj = cJSON_AddObjectToObject(root, "metrics");
+    if (metricsObj != nullptr) {
+        for (uint8_t i = 0; i < reading.metricCount; ++i) {
+            cJSON_AddNumberToObject(metricsObj, reading.metrics[i].key, static_cast<double>(reading.metrics[i].value));
+        }
+    }
+
     cJSON_AddBoolToObject(root, "anomaly", (reading.flags & (1 << 2)) != 0);
     cJSON_AddNumberToObject(root, "score", 0.0);
 
@@ -88,9 +92,9 @@ ComponentHandler::sensorTask(void *pvParameters) {
         float press = 0.0f;
         float hum = 0.0f;
         if (ctx->bme280 != nullptr && ctx->bme280->readBME280Data(&temp, &press, &hum)) {
-            reading.temp = temp;
-            reading.hum = hum;
-            reading.pressure = press;
+            reading.addMetric("temp", temp);
+            reading.addMetric("hum", hum);
+            reading.addMetric("pressure", press);
         } else {
             reading.flags |= (1 << 0); // Bit 0: BME280 read error flag
         }
@@ -98,7 +102,7 @@ ComponentHandler::sensorTask(void *pvParameters) {
         uint16_t rawAdc = 0;
         float moisturePercentage = 0.0f;
         if (ctx->soilMoisture != nullptr && ctx->soilMoisture->readSoilMoisture(&rawAdc, &moisturePercentage)) {
-            reading.moisture = moisturePercentage;
+            reading.addMetric("moisture", moisturePercentage);
         } else {
             reading.flags |= (1 << 1); // Bit 1: Soil moisture read error flag
         }
@@ -122,10 +126,10 @@ ComponentHandler::storageTask(void *pvParameters) {
                         saved ? "SD_OK" : "SD_ERR",
                         reading.seq,
                         reading.timestamp_ms,
-                        reading.temp,
-                        reading.hum,
-                        reading.pressure,
-                        reading.moisture,
+                        reading.getMetric("temp"),
+                        reading.getMetric("hum"),
+                        reading.getMetric("pressure"),
+                        reading.getMetric("moisture"),
                         reading.flags);
             std::fflush(stdout);
 
@@ -160,7 +164,7 @@ ComponentHandler::commTask(void *pvParameters) {
 
     CommState state = CommState::OFFLINE;
     uint32_t lastSeenConnectCount = 0;
-    reading_t replayBatch[16];
+    static reading_t replayBatch[16];
     reading_t liveReading{};
 
     while (true) {
@@ -314,7 +318,7 @@ ComponentHandler::run() {
     xTaskCreatePinnedToCore(wifiTask, "wifi_task", 4096, &taskCtx, 5, nullptr, tskNO_AFFINITY);
     xTaskCreatePinnedToCore(storageTask, "storage_task", 6144, &taskCtx, 4, nullptr, tskNO_AFFINITY);
     xTaskCreatePinnedToCore(sensorTask, "sensor_task", 4096, &taskCtx, 5, nullptr, tskNO_AFFINITY);
-    xTaskCreatePinnedToCore(commTask, "comm_task", 4096, &taskCtx, 4, nullptr, tskNO_AFFINITY);
+    xTaskCreatePinnedToCore(commTask, "comm_task", 6144, &taskCtx, 4, nullptr, tskNO_AFFINITY);
     ESP_LOGI(TAG, "Tasks started successfully");
 
     while(true) {

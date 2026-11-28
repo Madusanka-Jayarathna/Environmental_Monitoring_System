@@ -12,7 +12,7 @@ def _make_mqtt_message(topic: str, payload_bytes: bytes) -> mqtt.MQTTMessage:
 
 def test_on_message_extracts_node_from_topic_when_omitted() -> None:
     ingestor = MQTTIngestor()
-    raw = json.dumps({"seq": 10, "temp": 24.1, "hum": 55.0, "pressure":1014, "moisture": 38.0}).encode("utf-8")
+    raw = json.dumps({"seq": 10, "metrics": {"temp": 24.1, "hum": 55.0, "pressure": 1014, "moisture": 38.0}}).encode("utf-8")
     msg = _make_mqtt_message("farm/node_alpha/readings", raw)
 
     with patch.object(ingestor, "_persistReading") as mock_persist:

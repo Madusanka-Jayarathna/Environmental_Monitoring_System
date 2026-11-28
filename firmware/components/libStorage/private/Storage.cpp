@@ -269,17 +269,31 @@ Storage::appendReading(const reading_t &reading) {
     }
 
     auto *activeFile = static_cast<FILE *>(_activeFile);
-    const int written = std::fprintf(
+    int written = std::fprintf(
         activeFile,
-        "%" PRIu32 ",%" PRIu32 ",%.2f,%.2f,%.2f,%.2f,0x%04" PRIX32 "\n",
+        "%" PRIu32 ",%" PRIu32 ",0x%04" PRIX32 ",",
         reading.seq,
         reading.timestamp_ms,
-        reading.temp,
-        reading.hum,
-        reading.pressure,
-        reading.moisture,
         reading.flags
     );
+    if (written > 0) {
+        for (uint8_t i = 0; i < reading.metricCount; ++i) {
+            const int mw = std::fprintf(
+                activeFile,
+                "%s%s=%.4f",
+                (i == 0) ? "" : ";",
+                reading.metrics[i].key,
+                reading.metrics[i].value
+            );
+            if (mw <= 0) {
+                written = -1;
+                break;
+            }
+        }
+        if (written > 0 && std::fputc('\n', activeFile) == EOF) {
+            written = -1;
+        }
+    }
 
     if (written <= 0 || std::fflush(activeFile) != 0) {
         ESP_LOGE(TAG, "appendReading - Write/flush failed for seq=%" PRIu32, reading.seq);
@@ -321,21 +335,31 @@ Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuf
     }
 
     size_t count = 0;
-    char line[160];
+    char line[320];
     while (count < maxCount && std::fgets(line, sizeof(line), fp) != nullptr) {
         reading_t r{};
+        int offset = 0;
         const int parsed = std::sscanf(
             line,
-            "%" SCNu32 ",%" SCNu32 ",%f,%f,%f,%f,0x%" SCNx32,
+            "%" SCNu32 ",%" SCNu32 ",0x%" SCNx32 ",%n",
             &r.seq,
             &r.timestamp_ms,
-            &r.temp,
-            &r.hum,
-            &r.pressure,
-            &r.moisture,
-            &r.flags
+            &r.flags,
+            &offset
         );
-        if (parsed == 7 && r.seq > afterSeq) {
+        if (parsed == 3 && r.seq > afterSeq) {
+            if (offset > 0) {
+                char *cursor = line + offset;
+                char *token = std::strtok(cursor, ";\r\n");
+                while (token != nullptr) {
+                    char *eq = std::strchr(token, '=');
+                    if (eq != nullptr) {
+                        *eq = '\0';
+                        r.addMetric(token, std::strtof(eq + 1, nullptr));
+                    }
+                    token = std::strtok(nullptr, ";\r\n");
+                }
+            }
             outBuffer[count++] = r;
         }
     }

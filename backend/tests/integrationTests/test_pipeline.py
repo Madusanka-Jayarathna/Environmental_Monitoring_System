@@ -13,7 +13,7 @@ def _wait_for_reading(conn: psycopg.Connection, node: str, seq: int, timeout: fl
     while time.monotonic() < deadline:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT node, seq, temp, hum, moisture, anomaly, score FROM readings WHERE node = %s AND seq = %s;",
+                "SELECT node, seq, metrics, anomaly, score FROM readings WHERE node = %s AND seq = %s;",
                 (node, seq),
             )
             row = cur.fetchone()
@@ -54,10 +54,12 @@ def test_b3_mqtt_ingestion_and_idempotent_deduplication(dbConn: psycopg.Connecti
         {
             "node": node,
             "seq": seq,
-            "temp": 27.3,
-            "hum": 61.5,
-            "pressure": 1014.0,
-            "moisture": 44.0,
+            "metrics": {
+                "temp": 27.3,
+                "hum": 61.5,
+                "pressure": 1014.0,
+                "moisture": 44.0,
+            },
             "anomaly": False,
             "score": 0.05,
         }
@@ -99,10 +101,12 @@ def test_b3_anomaly_reading_creates_single_event_even_on_replay(dbConn: psycopg.
         {
             "node": node,
             "seq": seq,
-            "temp": 44.8,
-            "hum": 18.0,
-            "pressure": 1014.0,
-            "moisture": 8.5,
+            "metrics": {
+                "temp": 44.8,
+                "hum": 18.0,
+                "pressure": 1014.0,
+                "moisture": 8.5,
+            },
             "anomaly": True,
             "score": 0.94,
         }
@@ -121,7 +125,7 @@ def test_b3_anomaly_reading_creates_single_event_even_on_replay(dbConn: psycopg.
 
     row = _wait_for_reading(dbConn, node, seq)
     assert row is not None
-    assert row[5] is True  # anomaly == True
+    assert row[3] is True  # anomaly == True
 
     with dbConn.cursor() as cur:
         cur.execute("SELECT COUNT(*) FROM events WHERE node = %s AND type = 'ANOMALY';", (node,))
@@ -142,10 +146,12 @@ def test_b5_websocket_livefeed(dbConn: psycopg.Connection) -> None:
                     {
                         "node": node,
                         "seq": seq,
-                        "temp": 39.5,
-                        "hum": 22.0,
-                        "pressure": 1012.4,
-                        "moisture": 12.0,
+                        "metrics": {
+                            "temp": 39.5,
+                            "hum": 22.0,
+                            "pressure": 1012.4,
+                            "moisture": 12.0,
+                        },
                         "anomaly": True,
                         "score": 0.91,
                     }

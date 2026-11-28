@@ -11,18 +11,18 @@ TEST_CASE("ComponentHandler: reading_t struct memory layout and defaults", "[Com
     reading_t reading = {};
     reading.seq = 100;
     reading.timestamp_ms = 5000;
-    reading.temp = 24.5f;
-    reading.hum = 55.0f;
-    reading.pressure = 1013.25f;
-    reading.moisture = 40.2f;
+    reading.addMetric("temp", 24.5f);
+    reading.addMetric("hum", 55.0f);
+    reading.addMetric("pressure", 1013.25f);
+    reading.addMetric("moisture", 40.2f);
     reading.flags = 0;
 
     TEST_ASSERT_EQUAL_UINT32(100, reading.seq);
     TEST_ASSERT_EQUAL_UINT32(5000, reading.timestamp_ms);
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 24.5f, reading.temp);
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 55.0f, reading.hum);
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 1013.25f, reading.pressure);
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 40.2f, reading.moisture);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 24.5f, reading.getMetric("temp"));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 55.0f, reading.getMetric("hum"));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 1013.25f, reading.getMetric("pressure"));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 40.2f, reading.getMetric("moisture"));
     TEST_ASSERT_EQUAL_HEX32(0, reading.flags);
 }
 

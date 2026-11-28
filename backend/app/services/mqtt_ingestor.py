@@ -60,8 +60,8 @@ class MQTTIngestor:
 
     def _persistReading(self, reading: ReadingPayload) -> None:
         insert_reading_sql = """
-            INSERT INTO readings (node, seq, ts, temp, hum, pressure, moisture, anomaly, score)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO readings (node, seq, ts, metrics, anomaly, score)
+            VALUES (%s, %s, %s, %s::jsonb, %s, %s)
             ON CONFLICT (node, seq) DO NOTHING
             RETURNING seq;
         """
@@ -82,10 +82,7 @@ class MQTTIngestor:
                         reading.node,
                         reading.seq,
                         reading.ts,
-                        reading.temp,
-                        reading.hum,
-                        reading.pressure,
-                        reading.moisture,
+                        json.dumps(reading.metrics),
                         reading.anomaly,
                         reading.score,
                     ),
@@ -94,10 +91,8 @@ class MQTTIngestor:
 
                 # Only log an event if the reading was newly inserted (not a duplicate replay)
                 if inserted is not None and reading.anomaly:
-                    detail = (
-                        f"Anomaly detected (score={reading.score:.2f}): "
-                        f"T={reading.temp:.1f}C, H={reading.hum:.1f}%, M={reading.moisture:.1f}%"
-                    )
+                    metrics_str = ", ".join(f"{k}={v:.2f}" for k, v in reading.metrics.items())
+                    detail = f"Anomaly detected (score={reading.score:.2f}): {metrics_str}"
                     cur.execute(
                         insert_event_sql, 
                         (
@@ -122,10 +117,7 @@ class MQTTIngestor:
                         "node": reading.node,
                         "seq": reading.seq,
                         "ts": reading.ts.isoformat(),
-                        "temp": reading.temp,
-                        "hum": reading.hum,
-                        "pressure": reading.pressure,
-                        "moisture": reading.moisture,
+                        "metrics": reading.metrics,
                         "anomaly": reading.anomaly,
                         "score": reading.score,
                     },

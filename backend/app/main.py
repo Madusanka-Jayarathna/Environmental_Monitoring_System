@@ -48,13 +48,13 @@ async def get_readings(
         with conn.cursor() as cur:
             if node:
                 cur.execute(
-                    "SELECT node, seq, ts, temp, hum, pressure, moisture, anomaly, score "
+                    "SELECT node, seq, ts, metrics, anomaly, score "
                     "FROM readings WHERE node = %s ORDER BY ts DESC LIMIT %s",
                     (node, limit),
                 )
             else:
                 cur.execute(
-                    "SELECT node, seq, ts, temp, hum, pressure, moisture, anomaly, score "
+                    "SELECT node, seq, ts, metrics, anomaly, score "
                     "FROM readings ORDER BY ts DESC LIMIT %s",
                     (limit,),
                 )
