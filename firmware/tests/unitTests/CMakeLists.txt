@@ -31,13 +31,15 @@ include_directories(
 set(LIB_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../../components/libSensors/private/SoilMoistureFirmware.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../components/libSensors/private/BME280Firmware.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../components/libSensors/private/firmwareUtils.cpp
 )
 
 set(TEST_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/test_SoilMoistureFirmware.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/test_BME280Firmware.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/test_ComponentHandler.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/libSensors/test_SoilMoistureFirmware.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/libSensors/test_BME280Firmware.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/libComponentHandler/test_ComponentHandler.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/libUtils/test_FirmwareUtils.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/libStorage/test_Storage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/libNetwork/test_Network.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/main_test_runner.cpp
 )
 
