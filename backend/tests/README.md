@@ -50,6 +50,13 @@ Code Testing (no need for running)
 
         open -a "Safari" /Users/madusanka/Projects/Environmental_Monitoring_System/experiments/Scripts/ws_live.html --> should show immediate update when firmware generate data
 
+    Test G : Cloud interface
+        curl -s -X POST http://localhost:8000/inference/cloud -H "Content-Type: application/json" -d '{"window": [[25.1, 60.0, 1013.0, 42.0], [25.2, 60.1, 1013.0, 41.9]]}' -->   anomaly: false score: <float> inference_ms: <float>
+
+        curl -s -X POST http://localhost:8000/inference/cloud -H "Content-Type: application/json" -d '{"window": [[25.0, 60.0, 1013.0, 42.0], [44.5, 16.0, 113.0, 8.0]]}' -->   anomaly: true score: <float> inference_ms: <float>
+
+
+
 
 
 

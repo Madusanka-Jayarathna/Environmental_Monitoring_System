@@ -7,6 +7,7 @@ from app.api.ws import router as ws_router
 from app.services.mqtt_ingestor import mqtt_ingestor
 from app.core.database import getDbConnection
 from app.services.ws_manager import ws_manager
+from app.api.inference import router as inference_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -29,6 +30,7 @@ app = FastAPI(
 )
 
 app.include_router(ws_router)
+app.include_router(inference_router)
 
 
 @app.get("/health")
