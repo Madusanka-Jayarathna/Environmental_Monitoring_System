@@ -29,8 +29,8 @@ namespace {
 constexpr const char *TAG           = "Storage";
 constexpr const char *kMountPoint   = "/sdcard";
 constexpr const char *kFileActive   = "/sdcard/buffer.csv";
-constexpr const char *kFileRot1     = "/sdcard/buffer.1.csv";
-constexpr const char *kFileRot2     = "/sdcard/buffer.2.csv";
+constexpr const char *kFileRot1     = "/sdcard/buf1.csv";
+constexpr const char *kFileRot2     = "/sdcard/buf2.csv";
 constexpr const char *kNvsNs        = "storage";
 constexpr const char *kNvsKeySeq    = "last_seq";
 constexpr const char *kNvsKeyAckSeq = "last_ack_seq";
@@ -241,6 +241,7 @@ Storage::rotateIfNeeded() {
 
     unlink(kFileRot2);
     rename(kFileRot1, kFileRot2);
+    unlink(kFileRot1);
     if (rename(kFileActive, kFileRot1) != 0) {
         ESP_LOGE(TAG, "rotateIfNeeded - Rename failed (errno=%d)", errno);
     }

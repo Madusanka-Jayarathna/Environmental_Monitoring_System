@@ -107,6 +107,10 @@ ComponentHandler::sensorTask(void *pvParameters) {
             reading.flags |= (1 << 1); // Bit 1: Soil moisture read error flag
         }
 
+        if (moisturePercentage == 100.0f) {
+            reading.flags |= (1U << 2);
+        }
+
         if (xQueueSend(ctx->sensorQueue, &reading, 0) != pdPASS) {
             ESP_LOGW(TAG, "sensorTask - Queue full, dropped reading seq: %" PRIu32, reading.seq);
         }
