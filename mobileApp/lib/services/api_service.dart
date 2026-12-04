@@ -1,0 +1,78 @@
+import 'package:dio/dio.dart';
+
+import '../models/event.dart';
+import '../models/reading.dart';
+
+class ApiService {
+  /// From the Android emulator, 10.0.2.2 maps to the host laptop's localhost.
+  static const String defaultEmulatorBaseUrl = 'http://10.0.2.2:8000';
+
+  final Dio _dio;
+
+  ApiService({String baseUrl = defaultEmulatorBaseUrl, Dio? dio})
+    : _dio =
+          dio ??
+          Dio(
+            BaseOptions(
+              baseUrl: baseUrl,
+              connectTimeout: const Duration(seconds: 5),
+              receiveTimeout: const Duration(seconds: 10),
+              headers: {'Accept': 'application/json'},
+            ),
+          );
+
+  String get baseUrl => _dio.options.baseUrl;
+
+  void updateBaseUrl(String newBaseUrl) {
+    _dio.options.baseUrl = newBaseUrl;
+  }
+
+  Future<bool> checkHealth() async {
+    final response = await _dio.get('/health');
+    return response.statusCode == 200 && response.data?['status'] == 'ok';
+  }
+
+  Future<List<Reading>> fetchReadings({
+    String? node,
+    int limit = 100,
+    int? since,
+  }) async {
+    final queryParams = <String, dynamic>{
+      'limit': limit,
+      if (node != null && node.isNotEmpty) 'node': node,
+      if (since != null) 'since': since,
+    };
+
+    final response = await _dio.get<List<dynamic>>(
+      '/readings',
+      queryParameters: queryParams,
+    );
+
+    final data = response.data ?? <dynamic>[];
+    return data
+        .map((item) => Reading.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<Event>> fetchEvents({
+    String? node,
+    int limit = 100,
+    int? sinceId,
+  }) async {
+    final queryParams = <String, dynamic>{
+      'limit': limit,
+      if (node != null && node.isNotEmpty) 'node': node,
+      if (sinceId != null) 'since_id': sinceId,
+    };
+
+    final response = await _dio.get<List<dynamic>>(
+      '/events',
+      queryParameters: queryParams,
+    );
+
+    final data = response.data ?? <dynamic>[];
+    return data
+        .map((item) => Event.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+}

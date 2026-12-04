@@ -1,121 +1,110 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+import 'models/reading.dart';
+import 'services/api_service.dart';
 
 void main() {
-  runApp(const MyApp());
+  runApp(const EnvMonitorApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class EnvMonitorApp extends StatelessWidget {
+  const EnvMonitorApp({super.key});
 
-  // This widget is the root of your application.
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
+      title: 'Environmental Monitor',
       theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+        useMaterial3: true,
       ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      home: const ApiSmokeTestPage(),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
+class ApiSmokeTestPage extends StatefulWidget {
+  const ApiSmokeTestPage({super.key});
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  State<ApiSmokeTestPage> createState() => _ApiSmokeTestPageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+class _ApiSmokeTestPageState extends State<ApiSmokeTestPage> {
+  final ApiService _apiService = ApiService();
+  bool _loading = false;
+  String _status = 'Tap the button to fetch 5 rows from /readings';
+  List<Reading> _readings = [];
 
-  void _incrementCounter() {
+  Future<void> _fetchAndPrintReadings() async {
     setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+      _loading = true;
+      _status = 'Fetching from ${_apiService.baseUrl}/readings ...';
     });
+
+    try {
+      final rows = await _apiService.fetchReadings(limit: 5);
+      debugPrint('=== Fetched ${rows.length} readings from /readings ===');
+      for (final row in rows) {
+        debugPrint(row.toString());
+      }
+
+      setState(() {
+        _readings = rows;
+        _status = 'Fetched ${rows.length} rows (see debug console)';
+      });
+    } catch (e, stack) {
+      debugPrint('API fetch failed: $e\n$stack');
+      setState(() {
+        _status = 'Error: $e';
+      });
+    } finally {
+      setState(() {
+        _loading = false;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
     return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
+      appBar: AppBar(title: const Text('M2 API Layer Smoke Test')),
+      body: Padding(
+        padding: const EdgeInsets.all(16.0),
         child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
+            ElevatedButton.icon(
+              onPressed: _loading ? null : _fetchAndPrintReadings,
+              icon: const Icon(Icons.cloud_download),
+              label: const Text('Fetch /readings (limit=5)'),
+            ),
+            const SizedBox(height: 12),
+            Text(_status),
+            const SizedBox(height: 12),
+            Expanded(
+              child: ListView.builder(
+                itemCount: _readings.length,
+                itemBuilder: (context, index) {
+                  final r = _readings[index];
+                  return ListTile(
+                    title: Text('${r.node} • seq #${r.seq}'),
+                    subtitle: Text(
+                      'T: ${r.temp.toStringAsFixed(1)}°C | '
+                      'H: ${r.hum.toStringAsFixed(1)}% | '
+                      'P: ${r.pressure.toStringAsFixed(1)} hPa | '
+                      'M: ${r.moisture.toStringAsFixed(1)}%',
+                    ),
+                    trailing: r.anomaly
+                        ? const Icon(Icons.warning, color: Colors.red)
+                        : const Icon(Icons.check_circle, color: Colors.green),
+                  );
+                },
+              ),
             ),
           ],
         ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
       ),
     );
   }

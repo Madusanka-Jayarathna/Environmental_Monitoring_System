@@ -155,7 +155,7 @@ Storage::mountSdCard() {
     
 
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.max_freq_khz = 10000; // 10 MHz for stable jumper wire operation
+    host.max_freq_khz = 4000; // 4 MHz for stable jumper wire operation
 
     spi_bus_config_t busCfg = {};
     busCfg.mosi_io_num = static_cast<gpio_num_t>(SPI_MOSI_PIN);
