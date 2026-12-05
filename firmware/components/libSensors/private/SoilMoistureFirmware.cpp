@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <string_view>
+#include <vector>
 
 #include "esp_log.h"
 #include "esp_adc/adc_oneshot.h"
@@ -95,20 +96,31 @@ SoilMoistureFirmware::sampleADCAverage(size_t numSamples) {
         return 0;
     }
 
-    uint32_t sampleSum = 0;
+    std::vector<uint16_t> samples;
+    samples.reserve(numSamples);
     int rawValue = 0;
 
     for (size_t i = 0; i < numSamples; ++i) {
         esp_err_t err = adc_oneshot_read(_adcHandle, kAdcChannel, &rawValue);
         if (err == ESP_OK) {
-            sampleSum += static_cast<uint32_t>(rawValue);
+            samples.push_back(static_cast<uint16_t>(rawValue));
         } else {
-            ESP_LOGE(TAG.data(), "sampleADCAverage - ADC read failed on sample %d: %s", i, esp_err_to_name(err));
+            ESP_LOGE(TAG.data(), "sampleADCAverage - ADC read failed on sample %zu: %s", i, esp_err_to_name(err));
         }
-        vTaskDelay(pdMS_TO_TICKS(10)); // Short 10ms sampling interval to settle noise
+        vTaskDelay(pdMS_TO_TICKS(5)); // 5ms interval (20 samples = ~100ms total)
     }
 
-    return static_cast<uint16_t>(sampleSum / numSamples);
+    if (samples.empty()) {
+        return 0;
+    }
+
+    std::sort(samples.begin(), samples.end());
+    const size_t trim = (samples.size() >= 4) ? (samples.size() / 4) : 0;
+    uint32_t sampleSum = 0;
+    for (size_t i = trim; i < samples.size() - trim; ++i) {
+        sampleSum += samples[i];
+    }
+    return static_cast<uint16_t>(sampleSum / (samples.size() - 2 * trim));
 }
 
 float
@@ -126,7 +138,7 @@ SoilMoistureFirmware::readSoilMoisture(uint16_t *rawAdcAverage, float *calibrate
         return false;
     }
 
-    uint16_t rawAvg = sampleADCAverage(10); // 10-sample moving average
+    uint16_t rawAvg = sampleADCAverage(20); // 20-sample trimmed mean (middle 50%)
 
     if (rawAdcAverage != nullptr) {
         *rawAdcAverage = rawAvg;

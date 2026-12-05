@@ -209,7 +209,7 @@ Storage::openActiveFile() {
     _activeFile = activeFile;
 
     if (isNewFile || st.st_size == 0) {
-        std::fprintf(activeFile, "seq,timestamp_ms,temp,hum,pressure,moisture,flags\n");
+        std::fprintf(activeFile, "seq,timestamp_ms,flags,score,metrics\n");
         std::fflush(activeFile);
         fsync(fileno(activeFile));
     }
@@ -272,10 +272,11 @@ Storage::appendReading(const reading_t &reading) {
     auto *activeFile = static_cast<FILE *>(_activeFile);
     int written = std::fprintf(
         activeFile,
-        "%" PRIu32 ",%" PRIu32 ",0x%04" PRIX32 ",",
+        "%" PRIu32 ",%" PRIu32 ",0x%04" PRIX32 ",%.6f,",
         reading.seq,
         reading.timestamp_ms,
-        reading.flags
+        reading.flags,
+        static_cast<double>(reading.score)
     );
     if (written > 0) {
         for (uint8_t i = 0; i < reading.metricCount; ++i) {
@@ -351,14 +352,21 @@ Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuf
         if (parsed == 3 && r.seq > afterSeq) {
             if (offset > 0) {
                 char *cursor = line + offset;
-                char *token = std::strtok(cursor, ";\r\n");
+                float score = 0.0f;
+                int scoreOffset = 0;
+                if (std::sscanf(cursor, "%f,%n", &score, &scoreOffset) == 1 && scoreOffset > 0) {
+                    r.score = score;
+                    cursor += scoreOffset;
+                }
+
+                char *token = std::strtok(cursor, ",;\r\n");
                 while (token != nullptr) {
                     char *eq = std::strchr(token, '=');
                     if (eq != nullptr) {
                         *eq = '\0';
                         r.addMetric(token, std::strtof(eq + 1, nullptr));
                     }
-                    token = std::strtok(nullptr, ";\r\n");
+                    token = std::strtok(nullptr, ",;\r\n");
                 }
             }
             outBuffer[count++] = r;

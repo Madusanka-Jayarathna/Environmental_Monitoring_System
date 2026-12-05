@@ -26,6 +26,7 @@ build/
 firmware_old/
 **/build/
 managed_components/
+artifacts/
 
 
 ### Environment Variables & Secrets ###
@@ -35,3 +36,4 @@ venv/
 env/
 sdkconfig
 sdkconfig.*
+!firmware/sdkconfig.defaults

@@ -10,6 +10,7 @@ idf_component_register(
         "libStorage/private/Storage.cpp"
         "libNetwork/private/WifiManager.cpp"
         "libNetwork/private/MqttClient.cpp"
+        "libInference/private/AnomalyDetector.cpp"
     INCLUDE_DIRS 
         ".."
         "."
@@ -18,6 +19,7 @@ idf_component_register(
         "libUtils/public"
         "libStorage/public"
         "libNetwork/public"
+        "libInference/public"
     PRIV_INCLUDE_DIRS
         "."
     PRIV_REQUIRES
@@ -27,6 +29,7 @@ idf_component_register(
         esp_netif
         esp_timer
         esp_wifi
+        esp-tflite-micro
         fatfs
         led_strip
         mqtt

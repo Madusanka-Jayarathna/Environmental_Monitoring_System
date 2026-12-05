@@ -30,6 +30,7 @@ struct reading_t {
     uint32_t seq;
     uint32_t timestamp_ms;
     uint32_t flags;
+    float    score;
     uint8_t  metricCount;
     metric_t metrics[kMaxMetrics];
 
@@ -83,11 +84,13 @@ private:
     static void storageTask(void *pvParameters);
     static void wifiTask(void *pvParameters);
     static void commTask(void *pvParameters);
+    static void inferenceTask(void *pvParameters);
 
 private:
     i2c_master_bus_handle_t         _i2cBusHandle = nullptr;
     adc_oneshot_unit_handle_t       _adcHandle    = nullptr;
     QueueHandle_t                   _sensorQueue  = nullptr;
+    QueueHandle_t                   _inferenceQueue = nullptr;
     QueueHandle_t                   _publishQueue = nullptr;
     Option                          _opt;
 };

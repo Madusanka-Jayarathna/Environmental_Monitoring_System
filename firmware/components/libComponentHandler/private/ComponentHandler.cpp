@@ -2,6 +2,7 @@
 // Use of this source code is governed by the MIT license.
 
 #include "components/libComponentHandler/public/ComponentHandler.h"
+#include "components/libInference/public/AnomalyDetector.h"
 #include "components/libUtils/public/firmwareUtils.h"
 #include "components/libSensors/public/BME280Firmware.h"
 #include "components/libSensors/public/SoilMoistureFirmware.h"
@@ -46,7 +47,7 @@ bool publishReadingWithAck(FIRMWARE::NETWORK::MqttClient *mqtt, FIRMWARE::STORAG
     }
 
     cJSON_AddBoolToObject(root, "anomaly", (reading.flags & (1 << 2)) != 0);
-    cJSON_AddNumberToObject(root, "score", 0.0);
+    cJSON_AddNumberToObject(root, "score", static_cast<double>(reading.score));
 
     char *jsonStr = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -69,7 +70,9 @@ struct TaskContext {
     FIRMWARE::STORAGE::Storage *storage;
     FIRMWARE::NETWORK::WifiManager *wifiManager;
     FIRMWARE::NETWORK::MqttClient *mqttClient;
+    FIRMWARE::INFERENCE::AnomalyDetector *detector;
     QueueHandle_t sensorQueue;
+    QueueHandle_t inferenceQueue;
     QueueHandle_t publishQueue;
 };
 } // namespace
@@ -107,11 +110,7 @@ ComponentHandler::sensorTask(void *pvParameters) {
             reading.flags |= (1 << 1); // Bit 1: Soil moisture read error flag
         }
 
-        if (moisturePercentage == 100.0f) {
-            reading.flags |= (1U << 2);
-        }
-
-        if (xQueueSend(ctx->sensorQueue, &reading, 0) != pdPASS) {
+        if (xQueueSend(ctx->inferenceQueue, &reading, 0) != pdPASS) {
             ESP_LOGW(TAG, "sensorTask - Queue full, dropped reading seq: %" PRIu32, reading.seq);
         }
     }
@@ -251,6 +250,56 @@ ComponentHandler::commTask(void *pvParameters) {
 }
 
 void
+ComponentHandler::inferenceTask(void *pvParameters) {
+    auto *ctx = static_cast<TaskContext *>(pvParameters);
+    if (ctx == nullptr || ctx->detector == nullptr || ctx->inferenceQueue == nullptr || ctx->sensorQueue == nullptr) {
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    reading_t reading = {};
+    uint32_t totalWindows = 0;
+    uint32_t anomalyCount = 0;
+
+    while (true) {
+        if (xQueueReceive(ctx->inferenceQueue, &reading, portMAX_DELAY) == pdPASS) {
+            const auto res = ctx->detector->pushAndInfer(reading);
+
+            if (!res.inputValid) {
+                ESP_LOGW(TAG, "TinyML skipped seq=%" PRIu32 " because sensor metrics are missing or invalid",
+                         reading.seq);
+            } else if (res.windowReady) {
+                ++totalWindows;
+                reading.score = res.score;
+                if (res.anomaly) {
+                    reading.flags |= (1U << 2);
+                    ++anomalyCount;
+                }
+
+                const float fpRatePct = (static_cast<float>(anomalyCount) / static_cast<float>(totalWindows)) * 100.0f;
+                ESP_LOGI(TAG, "TinyML seq=%" PRIu32 " | anomaly=%d | score=%.3f (mse=%.5f) | latency=%" PRIu32 " us (%.2f ms) | flag_rate=%.2f%%",
+                         reading.seq,
+                         res.anomaly ? 1 : 0,
+                         res.score,
+                         res.rawMse,
+                         res.latencyUs,
+                         static_cast<float>(res.latencyUs) / 1000.0f,
+                         fpRatePct);
+            } else if (res.inputValid) {
+                ESP_LOGI(TAG, "TinyML warming up window (%zu/%zu)...",
+                         ctx->detector->sampleCount(),
+                         FIRMWARE::INFERENCE::AnomalyDetector::kWindowSize);
+            }
+
+            // Forward enriched reading to storageTask -> SD -> commTask
+            if (xQueueSend(ctx->sensorQueue, &reading, 0) != pdPASS) {
+                ESP_LOGW(TAG, "inferenceTask - _sensorQueue full, dropped seq=%" PRIu32, reading.seq);
+            }
+        }
+    }
+}
+
+void
 ComponentHandler::run() {
     if(!initI2CConnection()) {
         return;
@@ -276,8 +325,9 @@ ComponentHandler::run() {
     }
 
     _sensorQueue = xQueueCreate(kQueueLength, sizeof(reading_t));
+    _inferenceQueue = xQueueCreate(kQueueLength, sizeof(reading_t));
     _publishQueue = xQueueCreate(kQueueLength, sizeof(reading_t));
-    if (_sensorQueue == nullptr || _publishQueue == nullptr) {
+    if (_sensorQueue == nullptr || _inferenceQueue == nullptr || _publishQueue == nullptr) {
         ESP_LOGE(TAG, "run - Failed to create FreeRTOS queues");
         return;
     }
@@ -307,6 +357,11 @@ ComponentHandler::run() {
 
     static FIRMWARE::BME280::BME280Firmware bme280(_i2cBusHandle);
     static FIRMWARE::SOIL_MOISTURE::SoilMoistureFirmware soilMoisture(_adcHandle);
+    static FIRMWARE::INFERENCE::AnomalyDetector detector;
+    if (!detector.init()) {
+        ESP_LOGE(TAG, "run - Failed to initialize anomaly detector");
+        return;
+    }
 
     static TaskContext taskCtx = {
         .bme280       = &bme280,
@@ -314,15 +369,18 @@ ComponentHandler::run() {
         .storage      = &storage,
         .wifiManager  = &wifiManager,
         .mqttClient   = &mqttClient,
-        .sensorQueue  = _sensorQueue,
-        .publishQueue = _publishQueue
+        .detector     = &detector,
+        .sensorQueue    = _sensorQueue,
+        .inferenceQueue = _inferenceQueue,
+        .publishQueue   = _publishQueue
     };
 
-    ESP_LOGI(TAG, "Creating wifi_task, storage_task, sensor_task, and comm_task...");
+    ESP_LOGI(TAG, "Creating wifi_task, storage_task, sensor_task, comm_task and inference_task");
     xTaskCreatePinnedToCore(wifiTask, "wifi_task", 4096, &taskCtx, 5, nullptr, tskNO_AFFINITY);
     xTaskCreatePinnedToCore(storageTask, "storage_task", 6144, &taskCtx, 4, nullptr, tskNO_AFFINITY);
     xTaskCreatePinnedToCore(sensorTask, "sensor_task", 4096, &taskCtx, 5, nullptr, tskNO_AFFINITY);
     xTaskCreatePinnedToCore(commTask, "comm_task", 6144, &taskCtx, 4, nullptr, tskNO_AFFINITY);
+    xTaskCreatePinnedToCore(inferenceTask, "inference_task", 4096, &taskCtx, 4, nullptr, tskNO_AFFINITY);
     ESP_LOGI(TAG, "Tasks started successfully");
 
     while(true) {
