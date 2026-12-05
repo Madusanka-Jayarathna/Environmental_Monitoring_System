@@ -15,10 +15,14 @@ class Event {
 
   factory Event.fromJson(Map<String, dynamic> json) {
     return Event(
-      id: (json['id'] as num).toInt(),
+      id:
+          (json['id'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch,
       node: json['node'] as String? ?? 'unknown',
-      ts: DateTime.parse(json['ts'] as String),
-      type: json['type'] as String? ?? 'UNKNOWN',
+      ts: json['ts'] != null
+          ? DateTime.parse(json['ts'] as String)
+          : DateTime.now().toUtc(),
+      type: json['type'] as String? ?? 'ANOMALY',
       detail: json['detail'] as String?,
     );
   }

@@ -3,9 +3,12 @@ import 'dart:math' as math;
 
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../models/event.dart';
 import '../models/reading.dart';
 import '../services/api_service.dart';
+import '../services/ws_service.dart';
 import 'smoke_test_screen.dart';
 
 enum SensorMetric {
@@ -50,47 +53,133 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   List<Reading> _readingsNewestFirst = [];
+  final List<Event> _alertHistory = [];
+  Event? _activeAnomalyBanner;
+
   bool _initialLoading = true;
   String? _errorMessage;
   SensorMetric _selectedMetric = SensorMetric.temp;
-  bool _autoRefresh = true;
-  Timer? _pollTimer;
+
+  late final WsService _wsService;
+  StreamSubscription<Reading>? _wsReadingSub;
+  StreamSubscription<Event>? _wsEventSub;
+  StreamSubscription<bool>? _wsConnSub;
+  bool _wsConnected = false;
 
   @override
   void initState() {
     super.initState();
-    _loadReadings();
-    _startAutoRefresh();
+    _loadInitialData();
+    _initWebSocket();
   }
 
   @override
   void dispose() {
-    _pollTimer?.cancel();
+    _wsReadingSub?.cancel();
+    _wsEventSub?.cancel();
+    _wsConnSub?.cancel();
+    _wsService.dispose();
     super.dispose();
   }
 
-  void _startAutoRefresh() {
-    _pollTimer?.cancel();
-    if (!_autoRefresh) return;
-    _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if (mounted) _loadReadings(silent: true);
+  void _initWebSocket() {
+    _wsService = WsService(
+      httpBaseUrlProvider: () => widget.apiService.baseUrl,
+    );
+
+    _wsConnSub = _wsService.connectionState.listen((connected) {
+      if (!mounted) return;
+      setState(() {
+        _wsConnected = connected;
+      });
+    });
+
+    _wsReadingSub = _wsService.readings.listen((reading) {
+      if (!mounted) return;
+      setState(() {
+        // Deduplicate by (node, seq)
+        final exists = _readingsNewestFirst.any(
+          (r) => r.node == reading.node && r.seq == reading.seq,
+        );
+        if (!exists) {
+          _readingsNewestFirst.insert(0, reading);
+          if (_readingsNewestFirst.length > widget.historyLimit) {
+            _readingsNewestFirst.removeLast();
+          }
+        }
+      });
+    });
+
+    _wsEventSub = _wsService.events.listen((event) {
+      if (!mounted) return;
+      _onAnomalyEvent(event);
+    });
+
+    _wsService.connect();
+  }
+
+  void _onAnomalyEvent(Event event) {
+    // Deduplicate if both reading(anomaly=true) and event frames arrive for same moment
+    final isDuplicate = _alertHistory.any(
+      (existing) =>
+          existing.node == event.node &&
+          existing.ts.difference(event.ts).abs().inSeconds <= 1,
+    );
+
+    SystemSound.play(SystemSoundType.alert);
+    HapticFeedback.heavyImpact();
+
+    setState(() {
+      _activeAnomalyBanner = event;
+      if (!isDuplicate) {
+        _alertHistory.insert(0, event);
+        if (_alertHistory.length > 50) {
+          _alertHistory.removeLast();
+        }
+      }
     });
   }
 
-  Future<void> _loadReadings({bool silent = false}) async {
-    if (!silent) {
-      setState(() {
-        _errorMessage = null;
-      });
-    }
+  Future<void> _loadInitialData() async {
+    setState(() {
+      _errorMessage = null;
+    });
 
     try {
       final rows = await widget.apiService.fetchReadings(
         limit: widget.historyLimit,
       );
+
+      // Seed alert history from existing anomalous readings or /events if available
+      final seededEvents = <Event>[];
+      try {
+        final remoteEvents = await widget.apiService.fetchEvents(limit: 20);
+        seededEvents.addAll(remoteEvents);
+      } catch (_) {
+        // Fallback: derive recent alerts from fetched readings if /events isn't mounted
+        for (final r in rows.where((r) => r.anomaly)) {
+          seededEvents.add(
+            Event(
+              id: r.seq,
+              node: r.node,
+              ts: r.ts,
+              type: 'ANOMALY',
+              detail:
+                  'Anomaly (score=${r.score.toStringAsFixed(2)}, '
+                  'T=${r.temp.toStringAsFixed(1)}°C, '
+                  'H=${r.hum.toStringAsFixed(1)}%, '
+                  'M=${r.moisture.toStringAsFixed(1)}%)',
+            ),
+          );
+        }
+      }
+
       if (!mounted) return;
       setState(() {
         _readingsNewestFirst = rows;
+        if (_alertHistory.isEmpty && seededEvents.isNotEmpty) {
+          _alertHistory.addAll(seededEvents);
+        }
         _initialLoading = false;
         _errorMessage = null;
       });
@@ -116,13 +205,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final latest = _readingsNewestFirst.isNotEmpty
         ? _readingsNewestFirst.first
         : null;
-    // Reverse so chart plots oldest -> newest left-to-right
     final chronological = _readingsNewestFirst.reversed.toList();
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Farm Sensor Dashboard'),
         actions: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Chip(
+              avatar: Icon(
+                Icons.circle,
+                size: 10,
+                color: _wsConnected ? Colors.green : Colors.red,
+              ),
+              label: Text(
+                _wsConnected ? 'WS Live' : 'WS Offline',
+                style: const TextStyle(fontSize: 11),
+              ),
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
           IconButton(
             tooltip: 'API Smoke Test',
             icon: const Icon(Icons.bug_report_outlined),
@@ -135,48 +238,100 @@ class _DashboardScreenState extends State<DashboardScreen> {
               );
             },
           ),
-          IconButton(
-            tooltip: _autoRefresh ? 'Pause live poll' : 'Resume live poll',
-            icon: Icon(_autoRefresh ? Icons.sync : Icons.sync_disabled),
-            onPressed: () {
-              setState(() {
-                _autoRefresh = !_autoRefresh;
-              });
-              _startAutoRefresh();
-            },
+        ],
+      ),
+      body: Column(
+        children: [
+          if (_activeAnomalyBanner != null)
+            _buildPersistentAnomalyBanner(_activeAnomalyBanner!),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _loadInitialData,
+              child: _initialLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.all(16),
+                      children: [
+                        if (_errorMessage != null)
+                          Card(
+                            color: Theme.of(context).colorScheme.errorContainer,
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Text(
+                                _errorMessage!,
+                                style: TextStyle(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onErrorContainer,
+                                ),
+                              ),
+                            ),
+                          ),
+                        _buildHeaderRow(latest),
+                        const SizedBox(height: 12),
+                        _buildLatestCardsGrid(latest),
+                        const SizedBox(height: 20),
+                        _buildChartSection(chronological),
+                        const SizedBox(height: 20),
+                        _buildAlertHistorySection(),
+                      ],
+                    ),
+            ),
           ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: () => _loadReadings(),
-        child: _initialLoading
-            ? const Center(child: CircularProgressIndicator())
-            : ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(16),
+    );
+  }
+
+  Widget _buildPersistentAnomalyBanner(Event alert) {
+    return Material(
+      color: Colors.red.shade800,
+      elevation: 4,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.warning_amber_rounded,
+              color: Colors.white,
+              size: 30,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (_errorMessage != null)
-                    Card(
-                      color: Theme.of(context).colorScheme.errorContainer,
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(
-                          _errorMessage!,
-                          style: TextStyle(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onErrorContainer,
-                          ),
-                        ),
-                      ),
+                  Text(
+                    'ANOMALY DETECTED • ${alert.node.toUpperCase()} (${_formatTime(alert.ts)})',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
                     ),
-                  _buildHeaderRow(latest),
-                  const SizedBox(height: 12),
-                  _buildLatestCardsGrid(latest),
-                  const SizedBox(height: 20),
-                  _buildChartSection(chronological),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    alert.detail ?? 'Abnormal environmental reading detected',
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
                 ],
               ),
+            ),
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _activeAnomalyBanner = null;
+                });
+              },
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                backgroundColor: Colors.red.shade900,
+              ),
+              child: const Text('DISMISS'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -303,12 +458,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        // 32 px per sample makes last 50 readings ~1600 px wide so chart scrolls smoothly
         final chartWidth = math.max(constraints.maxWidth, points.length * 32.0);
 
         return SingleChildScrollView(
           scrollDirection: Axis.horizontal,
-          reverse: true, // Start scrolled to the latest readings on the right
+          reverse: true,
           child: SizedBox(
             width: chartWidth,
             height: 240,
@@ -391,7 +545,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         getDotPainter: (spot, percent, bar, index) {
                           final isAnomaly = points[index].anomaly;
                           return FlDotCirclePainter(
-                            radius: isAnomaly ? 4.5 : 2.5,
+                            radius: isAnomaly ? 5.0 : 2.5,
                             color: isAnomaly
                                 ? Colors.red
                                 : _selectedMetric.color,
@@ -412,6 +566,67 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildAlertHistorySection() {
+    return Card(
+      elevation: 1,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Alert History (${_alertHistory.length})',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                if (_alertHistory.isNotEmpty)
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        _alertHistory.clear();
+                      });
+                    },
+                    child: const Text('Clear'),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (_alertHistory.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(child: Text('No anomalies detected yet.')),
+              )
+            else
+              ListView.separated(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: _alertHistory.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (context, index) {
+                  final alert = _alertHistory[index];
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const CircleAvatar(
+                      backgroundColor: Color(0xFFFFEBEE),
+                      child: Icon(Icons.warning, color: Colors.red),
+                    ),
+                    title: Text('${alert.type} • ${alert.node}'),
+                    subtitle: Text(alert.detail ?? 'Anomaly event'),
+                    trailing: Text(
+                      _formatTime(alert.ts),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
