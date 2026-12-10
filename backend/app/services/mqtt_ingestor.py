@@ -130,6 +130,7 @@ class MQTTIngestor:
                         "type": "event",
                         "data": {
                             "id": eventId,
+                            "seq": reading.seq,
                             "node": reading.node,
                             "ts": reading.ts.isoformat(),
                             "type": "ANOMALY",

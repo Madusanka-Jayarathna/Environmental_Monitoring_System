@@ -8,6 +8,7 @@ idf_component_register(
         "libSensors/private/SoilMoistureFirmware.cpp"
         "libUtils/private/firmwareUtils.cpp"
         "libStorage/private/Storage.cpp"
+        "libStorage/private/OledDisplay.cpp"
         "libNetwork/private/WifiManager.cpp"
         "libNetwork/private/MqttClient.cpp"
         "libInference/private/AnomalyDetector.cpp"
@@ -26,6 +27,7 @@ idf_component_register(
         driver
         esp_adc
         esp_event
+        esp_lcd
         esp_netif
         esp_timer
         esp_wifi

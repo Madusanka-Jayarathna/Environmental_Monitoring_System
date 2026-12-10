@@ -7,10 +7,12 @@
 #include "components/libSensors/public/BME280Firmware.h"
 #include "components/libSensors/public/SoilMoistureFirmware.h"
 #include "components/libStorage/public/Storage.h"
+#include "components/libStorage/public/OledDisplay.h"
 #include "components/libNetwork/public/WifiManager.h"
 #include "components/libNetwork/public/MqttClient.h"
 #include <cinttypes>
 #include <cstdio>
+#include <atomic>
 #include "cJSON.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -71,9 +73,12 @@ struct TaskContext {
     FIRMWARE::NETWORK::WifiManager *wifiManager;
     FIRMWARE::NETWORK::MqttClient *mqttClient;
     FIRMWARE::INFERENCE::AnomalyDetector *detector;
+    FIRMWARE::DISPLAY::OledDisplay *display;
     QueueHandle_t sensorQueue;
     QueueHandle_t inferenceQueue;
     QueueHandle_t publishQueue;
+    reading_t latestReading;
+    std::atomic<bool> isReplaying{false};
 };
 } // namespace
 
@@ -291,11 +296,42 @@ ComponentHandler::inferenceTask(void *pvParameters) {
                          FIRMWARE::INFERENCE::AnomalyDetector::kWindowSize);
             }
 
+            ctx->latestReading = reading;
+
             // Forward enriched reading to storageTask -> SD -> commTask
             if (xQueueSend(ctx->sensorQueue, &reading, 0) != pdPASS) {
                 ESP_LOGW(TAG, "inferenceTask - _sensorQueue full, dropped seq=%" PRIu32, reading.seq);
             }
         }
+    }
+}
+
+void
+ComponentHandler::displayTask(void *pvParameters) {
+    auto *ctx = static_cast<TaskContext *>(pvParameters);
+    if (ctx == nullptr || ctx->display == nullptr) {
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    while (true) {
+        FIRMWARE::DISPLAY::StatusData status{};
+        status.wifiConnected = (ctx->wifiManager != nullptr) && ctx->wifiManager->isConnected();
+        status.mqttConnected = (ctx->mqttClient != nullptr) && ctx->mqttClient->isConnected();
+        status.replaying     = ctx->isReplaying.load();
+        status.bufferedCount = (ctx->storage != nullptr) ? ctx->storage->unackedCount() : 0;
+
+        const reading_t snap = ctx->latestReading;
+        status.latestSeq     = snap.seq;
+        status.temp          = snap.getMetric("temp");
+        status.hum           = snap.getMetric("hum");
+        status.pressure      = snap.getMetric("pressure");
+        status.moisture      = snap.getMetric("moisture");
+        status.anomalyActive = (snap.flags & (1U << 2)) != 0;
+        status.anomalyScore  = snap.score;
+
+        ctx->display->renderStatus(status);
+        vTaskDelay(pdMS_TO_TICKS(500)); // 2 Hz UI refresh
     }
 }
 
@@ -363,6 +399,15 @@ ComponentHandler::run() {
         return;
     }
 
+    static FIRMWARE::DISPLAY::OledDisplay oledDisplay;
+    oledDisplay.opt()._i2cAddress = opt()._oledAddress;
+    const bool oledReady = oledDisplay.init(_i2cBusHandle);
+    if (!oledReady) {
+        ESP_LOGW(TAG, "run - SSD1306 OLED not detected at 0x%02X; continuing headless", opt()._oledAddress);
+        return;
+    }
+
+
     static TaskContext taskCtx = {
         .bme280       = &bme280,
         .soilMoisture = &soilMoisture,
@@ -370,9 +415,11 @@ ComponentHandler::run() {
         .wifiManager  = &wifiManager,
         .mqttClient   = &mqttClient,
         .detector     = &detector,
+        .display      = &oledDisplay,
         .sensorQueue    = _sensorQueue,
         .inferenceQueue = _inferenceQueue,
-        .publishQueue   = _publishQueue
+        .publishQueue   = _publishQueue,
+        .latestReading  = {}
     };
 
     ESP_LOGI(TAG, "Creating wifi_task, storage_task, sensor_task, comm_task and inference_task");
@@ -381,6 +428,7 @@ ComponentHandler::run() {
     xTaskCreatePinnedToCore(sensorTask, "sensor_task", 4096, &taskCtx, 5, nullptr, tskNO_AFFINITY);
     xTaskCreatePinnedToCore(commTask, "comm_task", 6144, &taskCtx, 4, nullptr, tskNO_AFFINITY);
     xTaskCreatePinnedToCore(inferenceTask, "inference_task", 4096, &taskCtx, 4, nullptr, tskNO_AFFINITY);
+    xTaskCreatePinnedToCore(displayTask, "display_task", 4096, &taskCtx, 3, nullptr, tskNO_AFFINITY);
     ESP_LOGI(TAG, "Tasks started successfully");
 
     while(true) {

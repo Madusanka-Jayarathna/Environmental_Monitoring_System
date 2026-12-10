@@ -133,6 +133,11 @@ BME280Firmware::readCalibration(void) {
 
 void
 BME280Firmware::initBME280() {
+    if (_i2cBusHandle == nullptr) {
+        ESP_LOGE(TAG.data(), "init - Null I2C bus handle");
+        return;
+    }
+
     i2c_device_config_t devConfig   = {};
     devConfig.dev_addr_length       = I2C_ADDR_BIT_LEN_7;
     devConfig.device_address        = BME280_I2C_ADDR;

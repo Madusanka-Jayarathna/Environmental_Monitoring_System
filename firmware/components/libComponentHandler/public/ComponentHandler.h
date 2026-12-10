@@ -68,6 +68,7 @@ public:
         const char *_wifiPassword     = WIFI_PASSWORD;
         const char *_mqttBrokerURL    = MQTT_BROKER_URL; 
         const char *_nodeId           = MQTT_NODE;
+        uint8_t     _oledAddress      = OLED_ADDR;
     };
 
 public:
@@ -85,6 +86,7 @@ private:
     static void wifiTask(void *pvParameters);
     static void commTask(void *pvParameters);
     static void inferenceTask(void *pvParameters);
+    static void displayTask(void *pvParameters);
 
 private:
     i2c_master_bus_handle_t         _i2cBusHandle = nullptr;

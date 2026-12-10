@@ -2,7 +2,7 @@
 namespace FIRMWARE {
 
 // ---- MQTT ---
-#define MQTT_BROKER_URL             "mqtt://192.168.1.3:1883"
+#define MQTT_BROKER_URL             "mqtt://192.168.1.4:1883"
 #define MQTT_NODE                   "node1"
 // ---- WIFI Setup  ----
 #define WIFI_SSID                   "SLT-Fiber-2.4G_77a8"
@@ -22,6 +22,7 @@ namespace FIRMWARE {
 #define I2C_MASTER_NUM              0       /*!< I2C port number */
 #define I2C_MASTER_FREQ_HZ          100000  /*!< I2C master clock frequency */
 #define BME280_I2C_ADDR             0x76    /*!< Default I2C address for BME280 */
+#define OLED_ADDR                   0x3C
 
 // --- BME280 Registers ---
 #define BME280_REG_CHIP_ID          0xD0
