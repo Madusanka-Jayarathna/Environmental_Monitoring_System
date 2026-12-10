@@ -9,12 +9,16 @@
 #include <cerrno>
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
 #include "esp_log.h"
+#include "esp_spiffs.h"
+#include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -26,14 +30,19 @@ namespace FIRMWARE {
 namespace STORAGE {
 
 namespace {
-constexpr const char *TAG           = "Storage";
-constexpr const char *kMountPoint   = "/sdcard";
-constexpr const char *kFileActive   = "/sdcard/buffer.csv";
-constexpr const char *kFileRot1     = "/sdcard/buf1.csv";
-constexpr const char *kFileRot2     = "/sdcard/buf2.csv";
-constexpr const char *kNvsNs        = "storage";
-constexpr const char *kNvsKeySeq    = "last_seq";
-constexpr const char *kNvsKeyAckSeq = "last_ack_seq";
+constexpr const char *TAG                = "Storage";
+constexpr const char *kMountPoint        = "/sdcard";
+constexpr const char *kSpiffsMountPoint  = "/spiffs";
+constexpr const char *kFileActive        = "/sdcard/buffer.csv";
+constexpr const char *kFileRot1          = "/sdcard/buf1.csv";
+constexpr const char *kFileRot2          = "/sdcard/buf2.csv";
+constexpr const char *kSpiffsFileActive  = "/spiffs/buffer.csv";
+constexpr const char *kSpiffsFileRot1    = "/spiffs/buf1.csv";
+constexpr const char *kSpiffsFileRot2    = "/spiffs/buf2.csv";
+constexpr const char *kNvsNs             = "storage";
+constexpr const char *kNvsKeySeq         = "last_seq";
+constexpr const char *kNvsKeyAckSeq      = "last_ack_seq";
+constexpr int64_t     kSdRetryIntervalUs = 5 * 1000 * 1000; 
 } // namespace
 
 
@@ -48,10 +57,11 @@ Storage::~Storage() {
         _activeFile = nullptr;
     }
 
-    if (_isMounted && _card != nullptr) {
-        auto *card = static_cast<sdmmc_card_t *>(_card);
-        esp_vfs_fat_sdcard_unmount(kMountPoint, card);
-        _isMounted = false;
+    unmountSdCard();
+
+    if (_spiffsMounted) {
+        esp_vfs_spiffs_unregister("spiffs");
+        _spiffsMounted = false;
     }
 
     if (_nvsHandle != 0) {
@@ -62,6 +72,26 @@ Storage::~Storage() {
         vSemaphoreDelete(static_cast<SemaphoreHandle_t>(_mutex));
         _mutex = nullptr;
     }
+}
+
+const char *
+Storage::activePath() const {
+    return _isMounted ? kFileActive : kSpiffsFileActive;
+}
+
+const char *
+Storage::rot1Path() const {
+    return _isMounted ? kFileRot1 : kSpiffsFileRot1;
+}
+
+const char *
+Storage::rot2Path() const {
+    return _isMounted ? kFileRot2 : kSpiffsFileRot2;
+}
+
+size_t
+Storage::currentMaxFileSize() const {
+    return _isMounted ? static_cast<size_t>(opt()._maxFileSize) : (256 * 1024);
 }
 
 bool
@@ -75,8 +105,15 @@ Storage::init() {
         return false;
     }
 
-    if (!mountSdCard()) {
+    if (!mountSpiffs()) {
+        ESP_LOGE(TAG, "init - Failed to mount SPIFFS fallback partition");
         return false;
+    }
+
+    // F11: Do NOT fail boot if SD card is absent; fall back to SPIFFS and log warning[span_2](start_span)[span_2](end_span)
+    if (!mountSdCard()) {
+        ESP_LOGW(TAG, "init - SD card absent at boot -> falling back to SPIFFS (%s)", kSpiffsMountPoint);
+        _lastSdRetryUs = esp_timer_get_time();
     }
 
     if (!openActiveFile()) {
@@ -145,7 +182,34 @@ Storage::persistU32ToNvs(const char *key, uint32_t value) {
 }
 
 bool
+Storage::mountSpiffs() {
+    esp_vfs_spiffs_conf_t conf = {
+        .base_path              = kSpiffsMountPoint,
+        .partition_label        = "spiffs",
+        .max_files              = 6,
+        .format_if_mount_failed = true,
+    };
+
+    const esp_err_t err = esp_vfs_spiffs_register(&conf);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "mountSpiffs - esp_vfs_spiffs_register failed: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    size_t total = 0;
+    size_t used = 0;
+    esp_spiffs_info("spiffs", &total, &used);
+    _spiffsMounted = true;
+    ESP_LOGI(TAG, "mountSpiffs - SPIFFS ready (%zu / %zu bytes used)", used, total);
+    return true;
+}
+
+bool
 Storage::mountSdCard() {
+    if (_isMounted) {
+        return true;
+    }
+
     esp_vfs_fat_sdmmc_mount_config_t mountConfig = {};
     mountConfig.format_if_mount_failed = false;
     mountConfig.max_files              = 6;
@@ -157,26 +221,29 @@ Storage::mountSdCard() {
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     host.max_freq_khz = 4000; // 4 MHz for stable jumper wire operation
 
-    spi_bus_config_t busCfg = {};
-    busCfg.mosi_io_num = static_cast<gpio_num_t>(SPI_MOSI_PIN);
-    busCfg.miso_io_num = static_cast<gpio_num_t>(SPI_MISO_PIN);
-    busCfg.sclk_io_num = static_cast<gpio_num_t>(SPI_CLK_PIN);
-    busCfg.quadwp_io_num = -1;
-    busCfg.quadhd_io_num = -1;
-    busCfg.data4_io_num = -1;
-    busCfg.data5_io_num = -1;
-    busCfg.data6_io_num = -1;
-    busCfg.data7_io_num = -1;
-    busCfg.data_io_default_level = false;
-    busCfg.max_transfer_sz = 4096;
-    busCfg.flags = 0;
-    busCfg.isr_cpu_id = ESP_INTR_CPU_AFFINITY_AUTO;
-    busCfg.intr_flags = 0;
+    if (!_spiBusReady) {
+        spi_bus_config_t busCfg = {};
+        busCfg.mosi_io_num           = static_cast<gpio_num_t>(SPI_MOSI_PIN);
+        busCfg.miso_io_num           = static_cast<gpio_num_t>(SPI_MISO_PIN);
+        busCfg.sclk_io_num           = static_cast<gpio_num_t>(SPI_CLK_PIN);
+        busCfg.quadwp_io_num         = -1;
+        busCfg.quadhd_io_num         = -1;
+        busCfg.data4_io_num          = -1;
+        busCfg.data5_io_num          = -1;
+        busCfg.data6_io_num          = -1;
+        busCfg.data7_io_num          = -1;
+        busCfg.data_io_default_level = false;
+        busCfg.max_transfer_sz       = 4096;
+        busCfg.flags                 = 0;
+        busCfg.isr_cpu_id            = ESP_INTR_CPU_AFFINITY_AUTO;
+        busCfg.intr_flags            = 0;
 
-    esp_err_t err = spi_bus_initialize(static_cast<spi_host_device_t>(host.slot), &busCfg, SDSPI_DEFAULT_DMA);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "mountSdCard - spi_bus_initialize failed: %s", esp_err_to_name(err));
-        return false;
+        esp_err_t err = spi_bus_initialize(static_cast<spi_host_device_t>(host.slot), &busCfg, SDSPI_DEFAULT_DMA);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "mountSdCard - spi_bus_initialize failed: %s", esp_err_to_name(err));
+            return false;
+        }
+        _spiBusReady = true;
     }
 
     sdspi_device_config_t slotConfig = SDSPI_DEVICE_CONFIG_DEFAULT();
@@ -184,9 +251,9 @@ Storage::mountSdCard() {
     slotConfig.host_id = static_cast<spi_host_device_t>(host.slot);
 
     sdmmc_card_t *card = nullptr;
-    err = esp_vfs_fat_sdspi_mount(kMountPoint, &host, &slotConfig, &mountConfig, &card);
+    esp_err_t err = esp_vfs_fat_sdspi_mount(kMountPoint, &host, &slotConfig, &mountConfig, &card);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "mountSdCard - Failed to mount SD card (%s)", esp_err_to_name(err));
+        ESP_LOGW(TAG, "mountSdCard - Failed to mount SD card (%s)", esp_err_to_name(err));
         return false;
     }
 
@@ -196,14 +263,42 @@ Storage::mountSdCard() {
     return true;
 }
 
+void
+Storage::unmountSdCard() {
+    if (_isMounted && _card != nullptr) {
+        auto *card = static_cast<sdmmc_card_t *>(_card);
+        esp_vfs_fat_sdcard_unmount(kMountPoint, card);
+    }
+    _card = nullptr;
+    _isMounted = false;
+}
+
+void
+Storage::switchToFallback(const char *reason) {
+    ESP_LOGW(TAG, "SD card unavailable (%s) -> falling back to SPIFFS (%s)", reason, kSpiffsMountPoint);
+    if (_activeFile != nullptr) {
+        std::fclose(static_cast<FILE *>(_activeFile));
+        _activeFile = nullptr;
+    }
+    unmountSdCard();
+    _lastSdRetryUs = esp_timer_get_time();
+    openActiveFile();
+}
+
 bool
 Storage::openActiveFile() {
-    struct stat st{};
-    const bool isNewFile = (stat(kFileActive, &st) != 0);
+    if (_activeFile != nullptr) {
+        std::fclose(static_cast<FILE *>(_activeFile));
+        _activeFile = nullptr;
+    }
 
-    auto *activeFile = std::fopen(kFileActive, "a");
+    const char *path = activePath();
+    struct stat st{};
+    const bool isNewFile = (stat(path, &st) != 0);
+
+    auto *activeFile = std::fopen(path, "a");
     if (activeFile == nullptr) {
-        ESP_LOGE(TAG, "openActiveFile - Failed to open %s (errno=%d)", kFileActive, errno);
+        ESP_LOGE(TAG, "openActiveFile - Failed to open %s (errno=%d)", path, errno);
         return false;
     }
     _activeFile = activeFile;
@@ -219,17 +314,19 @@ Storage::openActiveFile() {
 
 void
 Storage::rotateIfNeeded() {
+    const char *path = activePath();
     struct stat st{};
-    if (stat(kFileActive, &st) != 0) {
+    if (stat(path, &st) != 0) {
         return;
     }
 
-    if (static_cast<size_t>(st.st_size) < static_cast<size_t>(opt()._maxFileSize)) {
+    const size_t maxBytes = currentMaxFileSize();
+    if (static_cast<size_t>(st.st_size) < maxBytes) {
         return;
     }
 
-    ESP_LOGW(TAG, "rotateIfNeeded - Rotating ring buffer (%ld >= %zu bytes)",
-             static_cast<long>(st.st_size), static_cast<size_t>(opt()._maxFileSize));
+    ESP_LOGW(TAG, "rotateIfNeeded - Rotating %s ring buffer (%ld >= %zu bytes)",
+             _isMounted ? "SD" : "SPIFFS", static_cast<long>(st.st_size), maxBytes);
 
     if (_activeFile != nullptr) {
         auto *activeFile = static_cast<FILE *>(_activeFile);
@@ -239,10 +336,12 @@ Storage::rotateIfNeeded() {
         _activeFile = nullptr;
     }
 
-    unlink(kFileRot2);
-    rename(kFileRot1, kFileRot2);
-    unlink(kFileRot1);
-    if (rename(kFileActive, kFileRot1) != 0) {
+    const char *r1 = rot1Path();
+    const char *r2 = rot2Path();
+    unlink(r2);
+    rename(r1, r2);
+    unlink(r1);
+    if (rename(path, r1) != 0) {
         ESP_LOGE(TAG, "rotateIfNeeded - Rename failed (errno=%d)", errno);
     }
 
@@ -256,55 +355,83 @@ Storage::nextSeq() {
 
 bool
 Storage::appendReading(const reading_t &reading) {
-    if (!_isMounted || _mutex == nullptr) {
+    if ((!_isMounted && !_spiffsMounted) || _mutex == nullptr) {
         return false;
     }
 
     xSemaphoreTake(static_cast<SemaphoreHandle_t>(_mutex), portMAX_DELAY);
 
+    // Periodically attempt to remount SD card if currently running on SPIFFS fallback[span_3](start_span)[span_3](end_span)
+    if (!_isMounted) {
+        const int64_t nowUs = esp_timer_get_time();
+        if ((nowUs - _lastSdRetryUs) >= kSdRetryIntervalUs) {
+            _lastSdRetryUs = nowUs;
+            if (mountSdCard()) {
+                ESP_LOGI(TAG, "SD card reconnected! Switching active buffer from SPIFFS back to %s", kMountPoint);
+                openActiveFile();
+            }
+        }
+    }
+
     rotateIfNeeded();
 
     if (_activeFile == nullptr && !openActiveFile()) {
-        xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
-        return false;
+        if (_isMounted) {
+            switchToFallback("openActiveFile failed");
+        }
+        if (_activeFile == nullptr) {
+            xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
+            return false;
+        }
     }
 
-    auto *activeFile = static_cast<FILE *>(_activeFile);
-    int written = std::fprintf(
-        activeFile,
-        "%" PRIu32 ",%" PRIu32 ",0x%04" PRIX32 ",%.6f,",
-        reading.seq,
-        reading.timestamp_ms,
-        reading.flags,
-        static_cast<double>(reading.score)
-    );
-    if (written > 0) {
-        for (uint8_t i = 0; i < reading.metricCount; ++i) {
-            const int mw = std::fprintf(
-                activeFile,
-                "%s%s=%.4f",
-                (i == 0) ? "" : ";",
-                reading.metrics[i].key,
-                reading.metrics[i].value
-            );
-            if (mw <= 0) {
+    auto formatCsvLine = [](FILE *fp, const reading_t &r) -> bool {
+        int written = std::fprintf(
+            fp,
+            "%" PRIu32 ",%" PRIu32 ",0x%04" PRIX32 ",%.6f,",
+            r.seq,
+            r.timestamp_ms,
+            r.flags,
+            static_cast<double>(r.score)
+        );
+        if (written > 0) {
+            for (uint8_t i = 0; i < r.metricCount; ++i) {
+                const int mw = std::fprintf(
+                    fp,
+                    "%s%s=%.4f",
+                    (i == 0) ? "" : ";",
+                    r.metrics[i].key,
+                    r.metrics[i].value
+                );
+                if (mw <= 0) {
+                    written = -1;
+                    break;
+                }
+            }
+            if (written > 0 && std::fputc('\n', fp) == EOF) {
                 written = -1;
-                break;
             }
         }
-        if (written > 0 && std::fputc('\n', activeFile) == EOF) {
-            written = -1;
+        return (written > 0) && (std::fflush(fp) == 0) && (fsync(fileno(fp)) == 0);
+    };
+
+    auto *activeFile = static_cast<FILE *>(_activeFile);
+    bool ok = formatCsvLine(activeFile, reading);
+
+    // Hot-removal protection: if SD write/sync fails mid-run, fail over to SPIFFS immediately[span_4](start_span)[span_4](end_span)
+    if (!ok && _isMounted) {
+        switchToFallback("SD write/fsync failed");
+        if (_activeFile != nullptr) {
+            ok = formatCsvLine(static_cast<FILE *>(_activeFile), reading);
         }
     }
 
-    if (written <= 0 || std::fflush(activeFile) != 0) {
+    xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
+
+    if (!ok) {
         ESP_LOGE(TAG, "appendReading - Write/flush failed for seq=%" PRIu32, reading.seq);
-        xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
         return false;
     }
-
-    fsync(fileno(activeFile));
-    xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
 
     if (persistU32ToNvs(kNvsKeySeq, reading.seq)) {
         _persistedSeq = reading.seq;
@@ -379,7 +506,7 @@ Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuf
 
 size_t
 Storage::readUnackedChunk(uint32_t afterSeq, reading_t *outBuffer, size_t maxCount) {
-    if (!_isMounted || _mutex == nullptr || outBuffer == nullptr || maxCount == 0) {
+    if ((!_isMounted && !_spiffsMounted) || _mutex == nullptr || outBuffer == nullptr || maxCount == 0) {
         return 0;
     }
 
@@ -391,7 +518,11 @@ Storage::readUnackedChunk(uint32_t afterSeq, reading_t *outBuffer, size_t maxCou
     }
 
     size_t total = 0;
-    const char *filesOldestFirst[] = {kFileRot2, kFileRot1, kFileActive};
+    // Scan both SPIFFS fallback files and SD ring files oldest-first
+    const char *filesOldestFirst[] = {
+        kSpiffsFileRot2, kSpiffsFileRot1, kSpiffsFileActive,
+        kFileRot2, kFileRot1, kFileActive
+    };
 
     for (const char *path : filesOldestFirst) {
         if (total >= maxCount) {

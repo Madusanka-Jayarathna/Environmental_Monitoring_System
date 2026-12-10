@@ -29,6 +29,7 @@ idf_component_register(
         esp_event
         esp_lcd
         esp_netif
+        esp_system
         esp_timer
         esp_wifi
         esp-tflite-micro
@@ -37,4 +38,5 @@ idf_component_register(
         mqtt
         nvs_flash
         json
+        spiffs
     )

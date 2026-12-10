@@ -17,6 +17,7 @@ public:
     struct Option {
         Option()                = default;
         size_t _maxFileSize     = MAX_FILE_SIZE; // 1MB
+        size_t _maxSpiffsSize   = MAX_SPIFFS_SIZE;// 256 KB per ring file on 1 MB SPIFFS
     };
 public:
     Storage();
@@ -42,13 +43,24 @@ public:
         return (_persistedSeq > _ackedSeq) ? (_persistedSeq - _ackedSeq) : 0;
     }
     bool isMounted() const { return _isMounted; }
+    bool isUsingFallback() const { return !_isMounted && _spiffsMounted; }
 
 private:
     bool initNvs();
     bool persistU32ToNvs(const char *key, uint32_t value);
+    bool mountSpiffs();
     bool mountSdCard();
     bool openActiveFile();
+
+    void unmountSdCard();
+    void switchToFallback(const char *reason);
     void rotateIfNeeded();
+
+    const char *activePath() const;
+    const char *rot1Path() const;
+    const char *rot2Path() const;
+
+    size_t currentMaxFileSize() const;
     size_t readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuffer, size_t maxCount);
 
 private:
@@ -58,7 +70,10 @@ private:
     uint32_t          _nextSeq      = 0;
     uint32_t          _persistedSeq = 0;
     uint32_t          _ackedSeq     = 0;
+    int64_t           _lastSdRetryUs= 0;
     bool              _isMounted    = false;
+    bool              _spiffsMounted= false;
+    bool              _spiBusReady  = false;
     void             *_activeFile   = nullptr;
     void             *_card         = nullptr;
 };

@@ -15,6 +15,7 @@ namespace FIRMWARE {
 #define SPI_CLK_PIN                 18
 #define SPI_CS_PIN                  5           
 #define MAX_FILE_SIZE               1024 * 1024
+#define MAX_SPIFFS_SIZE             256 * 1024  
 
 // --- Hardware & I2C Pin Setup ---
 #define I2C_MASTER_SCL_IO           22      /*!< GPIO number for I2C SCL */

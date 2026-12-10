@@ -2,6 +2,8 @@
 // Use of this source code is governed by the MIT license.
 
 #include "esp_log.h"
+#include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "nvs_flash.h"
 #include "esp_adc/adc_oneshot.h"
 #include "driver/gpio.h"
@@ -106,6 +108,65 @@ FirmwareUtils::setStatusPin(uint8_t p, bool isHigh) {
     if (pin != GPIO_NUM_NC) {
         gpio_set_level(pin, isHigh ? 1 : 0);
     }
+}
+
+const char *
+FirmwareUtils::logAndGetResetReason() {
+    const esp_reset_reason_t reason = esp_reset_reason();
+    const char *label = "UNKNOWN";
+
+    switch (reason) {
+        case ESP_RST_POWERON:   label = "POWER_ON"; break;
+        case ESP_RST_SW:        label = "SOFTWARE_RESET"; break;
+        case ESP_RST_PANIC:     label = "EXCEPTION_PANIC"; break;
+        case ESP_RST_INT_WDT:   label = "INTERRUPT_WDT"; break;
+        case ESP_RST_TASK_WDT:  label = "TASK_WATCHDOG"; break;
+        case ESP_RST_WDT:       label = "OTHER_WDT"; break;
+        case ESP_RST_DEEPSLEEP: label = "DEEPSLEEP"; break;
+        case ESP_RST_BROWNOUT:  label = "BROWNOUT"; break;
+        case ESP_RST_SDIO:      label = "SDIO"; break;
+        default:                break;
+    }
+
+    if (reason == ESP_RST_BROWNOUT || reason == ESP_RST_TASK_WDT || reason == ESP_RST_PANIC) {
+        ESP_LOGW(TAG, "Boot recovery from abnormal reset reason: %s (%d)", label, static_cast<int>(reason));
+    } else {
+        ESP_LOGI(TAG, "Boot reset reason: %s (%d)", label, static_cast<int>(reason));
+    }
+    return label;
+}
+
+bool
+FirmwareUtils::initTaskWatchdog(uint32_t timeoutMs) {
+    esp_task_wdt_config_t cfg = {
+        .timeout_ms     = timeoutMs,
+        .idle_core_mask = (1U << portNUM_PROCESSORS) - 1U,
+        .trigger_panic  = true,
+    };
+
+    esp_err_t err = esp_task_wdt_reconfigure(&cfg);
+    if (err == ESP_ERR_INVALID_STATE) {
+        err = esp_task_wdt_init(&cfg);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "initTaskWatchdog failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    ESP_LOGI(TAG, "Task Watchdog configured (timeout=%" PRIu32 " ms)", timeoutMs);
+    return true;
+}
+
+void
+FirmwareUtils::subscribeCurrentTaskToWdt() {
+    const esp_err_t err = esp_task_wdt_add(nullptr);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_ARG) {
+        ESP_LOGW(TAG, "subscribeCurrentTaskToWdt failed: %s", esp_err_to_name(err));
+    }
+}
+
+void
+FirmwareUtils::feedTaskWatchdog() {
+    esp_task_wdt_reset();
 }
 
 

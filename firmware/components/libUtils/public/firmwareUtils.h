@@ -25,6 +25,11 @@ public:
     static bool initStatusPin(uint8_t p, bool isOutput);
     static void setStatusPin(uint8_t p, bool isHigh);
 
+    static const char *logAndGetResetReason();
+    static bool initTaskWatchdog(uint32_t timeoutMs = 10000);
+    static void subscribeCurrentTaskToWdt();
+    static void feedTaskWatchdog();
+
 private:
 
 };

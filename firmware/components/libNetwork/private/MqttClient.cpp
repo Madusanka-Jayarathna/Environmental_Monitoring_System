@@ -4,7 +4,10 @@
 #include "components/libNetwork/public/MqttClient.h"
 #include "components/libNetwork/private/MqttClientImpl.h"
 
+#include <algorithm>
+
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/task.h"
 
 namespace FIRMWARE {
@@ -185,6 +188,27 @@ MqttClient::publishJsonAndWaitAck(const char *jsonPayload, uint32_t ackTimeoutMs
     impl->_pendingMsgId.store(-1);
     return acked;
 }
+
+void
+MqttClient::stepReconnectBackoff(bool wifiConnected) {
+    auto *impl = static_cast<MqttClientImpl *>(_impl);
+    if (impl == nullptr || impl->_client == nullptr || !impl->_started.load()) {
+        return;
+    }
+    if (!wifiConnected || impl->_connected.load() || !impl->_backoffScheduled) {
+        return;
+    }
+
+    const int64_t nowUs = esp_timer_get_time();
+    if (nowUs >= impl->_nextReconnectUs) {
+        impl->_backoffScheduled = false;
+        ESP_LOGW(TAG, "MQTT broker unreachable -> retrying connect (current backoff=%" PRIu32 " ms)",
+                 impl->_currentBackoffMs);
+        esp_mqtt_client_reconnect(impl->_client);
+        impl->_currentBackoffMs = std::min<uint32_t>(impl->_currentBackoffMs * 2, 30000);
+    }
+}
+
 
 } // namespace NETWORK
 } // namespace FIRMWARE

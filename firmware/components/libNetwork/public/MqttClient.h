@@ -34,6 +34,7 @@ public:
     bool stop();
     bool isConnected() const;
     uint32_t connectCount() const;
+    void stepReconnectBackoff(bool wifiConnected);
 
     /**
      * @brief Publish JSON with QoS 1 and block until broker PUBACK arrives (or timeout/disconnect).

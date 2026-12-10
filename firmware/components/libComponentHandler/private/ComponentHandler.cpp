@@ -349,6 +349,9 @@ ComponentHandler::run() {
         return;
     }
 
+    FIRMWARE::UTILS::FirmwareUtils::logAndGetResetReason();
+    FIRMWARE::UTILS::FirmwareUtils::initTaskWatchdog(10000);
+
     if(opt()._serialRun) {
         FIRMWARE::BME280::BME280Firmware bme280(_i2cBusHandle);
         FIRMWARE::SOIL_MOISTURE::SoilMoistureFirmware soilMoisture(_adcHandle);

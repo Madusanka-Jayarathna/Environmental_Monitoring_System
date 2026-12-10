@@ -22,6 +22,9 @@ struct MqttClientImpl {
     std::atomic<uint32_t>       _connectCount{0};
     std::atomic<int>            _pendingMsgId{-1};
     std::atomic<int>            _lastAckedMsgId{-1};
+    uint32_t                    _currentBackoffMs   = 1000;
+    int64_t                     _nextReconnectUs    = 0;
+    bool                        _backoffScheduled   = false;
 
     static void onMqttEvent(void *handlerArgs, esp_event_base_t base, int32_t eventId, void *eventData);
 };
