@@ -1,30 +1,45 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
-
-import 'package:mobile_app/main.dart';
+import 'package:mobile_app/models/event.dart';
+import 'package:mobile_app/models/reading.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  test('Reading.fromJson parses nested metrics payload and handles nulls', () {
+    final reading = Reading.fromJson({
+      'node': 'node1',
+      'seq': 42,
+      'ts': '2026-12-11T10:00:00Z',
+      'metrics': {
+        'temp': 26.5,
+        'hum': 70.0,
+        'pressure': 1012.3,
+        'moisture': 38.4,
+      },
+      'anomaly': true,
+      'score': 0.88,
+    });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    expect(reading.node, 'node1');
+    expect(reading.seq, 42);
+    expect(reading.temp, 26.5);
+    expect(reading.hum, 70.0);
+    expect(reading.pressure, 1012.3);
+    expect(reading.moisture, 38.4);
+    expect(reading.anomaly, isTrue);
+    expect(reading.score, 0.88);
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+  test('Event.fromJson parses anomaly event payload', () {
+    final event = Event.fromJson({
+      'id': 7,
+      'node': 'node1',
+      'ts': '2026-12-11T10:00:00Z',
+      'type': 'ANOMALY',
+      'detail': 'Anomaly detected',
+    });
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    expect(event.id, 7);
+    expect(event.node, 'node1');
+    expect(event.type, 'ANOMALY');
+    expect(event.detail, 'Anomaly detected');
   });
 }

@@ -5,6 +5,7 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../database/env_repository.dart';
 import '../models/event.dart';
 import '../models/reading.dart';
 import '../services/api_service.dart';
@@ -39,11 +40,13 @@ enum SensorMetric {
 
 class DashboardScreen extends StatefulWidget {
   final ApiService apiService;
+  final EnvRepository repository;
   final int historyLimit;
 
   const DashboardScreen({
     super.key,
     required this.apiService,
+    required this.repository,
     this.historyLimit = 50,
   });
 
@@ -53,11 +56,12 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   List<Reading> _readingsNewestFirst = [];
-  final List<Event> _alertHistory = [];
+  List<Event> _alertHistory = [];
   Event? _activeAnomalyBanner;
 
+  DateTime? _lastSyncedAt;
+  bool _isOfflineCache = false;
   bool _initialLoading = true;
-  String? _errorMessage;
   SensorMetric _selectedMetric = SensorMetric.temp;
 
   late final WsService _wsService;
@@ -69,17 +73,58 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
-    _loadInitialData();
+    _bootstrapFromCacheThenRefresh();
     _initWebSocket();
   }
 
   @override
   void dispose() {
+    unawaited(
+      widget.repository.flushPendingWrites().catchError(
+        (Object e) => debugPrint('[DashboardScreen] Final flush failed: $e'),
+      ),
+    );
+    widget.repository.dispose();
     _wsReadingSub?.cancel();
     _wsEventSub?.cancel();
     _wsConnSub?.cancel();
     _wsService.dispose();
     super.dispose();
+  }
+
+  Future<void> _bootstrapFromCacheThenRefresh() async {
+    // 1. Instant SQLite read (renders cached data immediately even with Wi-Fi off)
+    final cached = await widget.repository.loadCachedState(
+      limit: widget.historyLimit,
+    );
+    if (mounted) {
+      setState(() {
+        _readingsNewestFirst = cached.readings;
+        _alertHistory = cached.events;
+        _lastSyncedAt = cached.lastSyncedAt;
+        _isOfflineCache = cached.fromCacheOnly;
+        if (cached.readings.isNotEmpty) {
+          _initialLoading = false;
+        }
+      });
+    }
+
+    // 2. Fetch-first-then-cache network refresh (reads back from SQLite ONLY)
+    await _refreshFromRepository();
+  }
+
+  Future<void> _refreshFromRepository() async {
+    final result = await widget.repository.refreshFromServer(
+      limit: widget.historyLimit,
+    );
+    if (!mounted) return;
+    setState(() {
+      _readingsNewestFirst = result.readings;
+      _alertHistory = result.events;
+      _lastSyncedAt = result.lastSyncedAt;
+      _isOfflineCache = result.fromCacheOnly;
+      _initialLoading = false;
+    });
   }
 
   void _initWebSocket() {
@@ -91,105 +136,62 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (!mounted) return;
       setState(() {
         _wsConnected = connected;
+        if (connected) {
+          _isOfflineCache = false;
+        }
       });
     });
 
     _wsReadingSub = _wsService.readings.listen((reading) {
+      widget.repository.queueLiveReading(reading);
       if (!mounted) return;
       setState(() {
-        // Deduplicate by (node, seq)
-        final exists = _readingsNewestFirst.any(
+        _readingsNewestFirst.removeWhere(
           (r) => r.node == reading.node && r.seq == reading.seq,
         );
-        if (!exists) {
-          _readingsNewestFirst.insert(0, reading);
-          if (_readingsNewestFirst.length > widget.historyLimit) {
-            _readingsNewestFirst.removeLast();
-          }
+        _readingsNewestFirst.insert(0, reading);
+        _readingsNewestFirst.sort((a, b) {
+          final tsCmp = b.ts.compareTo(a.ts);
+          return tsCmp != 0 ? tsCmp : b.seq.compareTo(a.seq);
+        });
+        if (_readingsNewestFirst.length > widget.historyLimit) {
+          _readingsNewestFirst.removeRange(
+            widget.historyLimit,
+            _readingsNewestFirst.length,
+          );
         }
+        _lastSyncedAt = DateTime.now().toUtc();
+        _isOfflineCache = false;
+        _initialLoading = false;
       });
     });
 
     _wsEventSub = _wsService.events.listen((event) {
+      widget.repository.queueLiveEvent(event);
       if (!mounted) return;
-      _onAnomalyEvent(event);
+      SystemSound.play(SystemSoundType.alert);
+      HapticFeedback.heavyImpact();
+
+      setState(() {
+        _activeAnomalyBanner = event;
+        _alertHistory.removeWhere((e) => e.id == event.id);
+        _alertHistory.insert(0, event);
+        _alertHistory.sort((a, b) {
+          final tsCmp = b.ts.compareTo(a.ts);
+          return tsCmp != 0 ? tsCmp : b.id.compareTo(a.id);
+        });
+        if (_alertHistory.length > widget.historyLimit) {
+          _alertHistory.removeRange(
+            widget.historyLimit,
+            _alertHistory.length,
+          );
+        }
+        _lastSyncedAt = DateTime.now().toUtc();
+        _isOfflineCache = false;
+      });
     });
 
     _wsService.connect();
-  }
-
-  void _onAnomalyEvent(Event event) {
-    // Deduplicate if both reading(anomaly=true) and event frames arrive for same moment
-    final isDuplicate = _alertHistory.any(
-      (existing) =>
-          existing.node == event.node &&
-          existing.ts.difference(event.ts).abs().inSeconds <= 1,
-    );
-
-    SystemSound.play(SystemSoundType.alert);
-    HapticFeedback.heavyImpact();
-
-    setState(() {
-      _activeAnomalyBanner = event;
-      if (!isDuplicate) {
-        _alertHistory.insert(0, event);
-        if (_alertHistory.length > 50) {
-          _alertHistory.removeLast();
-        }
-      }
-    });
-  }
-
-  Future<void> _loadInitialData() async {
-    setState(() {
-      _errorMessage = null;
-    });
-
-    try {
-      final rows = await widget.apiService.fetchReadings(
-        limit: widget.historyLimit,
-      );
-
-      // Seed alert history from existing anomalous readings or /events if available
-      final seededEvents = <Event>[];
-      try {
-        final remoteEvents = await widget.apiService.fetchEvents(limit: 20);
-        seededEvents.addAll(remoteEvents);
-      } catch (_) {
-        // Fallback: derive recent alerts from fetched readings if /events isn't mounted
-        for (final r in rows.where((r) => r.anomaly)) {
-          seededEvents.add(
-            Event(
-              id: r.seq,
-              node: r.node,
-              ts: r.ts,
-              type: 'ANOMALY',
-              detail:
-                  'Anomaly (score=${r.score.toStringAsFixed(2)}, '
-                  'T=${r.temp.toStringAsFixed(1)}°C, '
-                  'H=${r.hum.toStringAsFixed(1)}%, '
-                  'M=${r.moisture.toStringAsFixed(1)}%)',
-            ),
-          );
-        }
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _readingsNewestFirst = rows;
-        if (_alertHistory.isEmpty && seededEvents.isNotEmpty) {
-          _alertHistory.addAll(seededEvents);
-        }
-        _initialLoading = false;
-        _errorMessage = null;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _initialLoading = false;
-        _errorMessage = 'Failed to fetch readings: $e';
-      });
-    }
   }
 
   String _formatTime(DateTime dt) {
@@ -246,28 +248,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _buildPersistentAnomalyBanner(_activeAnomalyBanner!),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: _loadInitialData,
+              onRefresh: _refreshFromRepository,
               child: _initialLoading
                   ? const Center(child: CircularProgressIndicator())
                   : ListView(
                       physics: const AlwaysScrollableScrollPhysics(),
                       padding: const EdgeInsets.all(16),
                       children: [
-                        if (_errorMessage != null)
-                          Card(
-                            color: Theme.of(context).colorScheme.errorContainer,
-                            child: Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Text(
-                                _errorMessage!,
-                                style: TextStyle(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onErrorContainer,
-                                ),
-                              ),
-                            ),
-                          ),
+                        _buildSyncStatusBar(),
+                        const SizedBox(height: 10),
                         _buildHeaderRow(latest),
                         const SizedBox(height: 12),
                         _buildLatestCardsGrid(latest),
@@ -281,6 +270,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildSyncStatusBar() {
+    final isOffline = _isOfflineCache && !_wsConnected;
+
+    return _SyncStatusBar(
+      isOffline: isOffline,
+      lastSyncedAt: _lastSyncedAt,
+      rowCount: _readingsNewestFirst.length,
     );
   }
 
@@ -343,12 +342,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
         Text(
           latest != null
               ? 'Node: ${latest.node} • seq #${latest.seq}'
-              : 'No readings yet',
+              : 'No cached readings yet',
           style: Theme.of(context).textTheme.titleMedium,
         ),
         if (latest != null)
           Text(
-            'Updated ${_formatTime(latest.ts)}',
+            'Sample ${_formatTime(latest.ts)}',
             style: Theme.of(context).textTheme.bodySmall,
           ),
       ],
@@ -586,9 +585,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
                 if (_alertHistory.isNotEmpty)
                   TextButton(
-                    onPressed: () {
+                    onPressed: () async {
+                      await widget.repository.clearCachedEvents();
+                      if (!mounted) return;
                       setState(() {
-                        _alertHistory.clear();
+                        _alertHistory = [];
                       });
                     },
                     child: const Text('Clear'),
@@ -606,7 +607,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 itemCount: _alertHistory.length,
-                separatorBuilder: (_, __) => const Divider(height: 1),
+                separatorBuilder: (_, _) => const Divider(height: 1),
                 itemBuilder: (context, index) {
                   final alert = _alertHistory[index];
                   return ListTile(
@@ -684,6 +685,94 @@ class _MetricCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SyncStatusBar extends StatefulWidget {
+  final bool isOffline;
+  final DateTime? lastSyncedAt;
+  final int rowCount;
+
+  const _SyncStatusBar({
+    required this.isOffline,
+    required this.lastSyncedAt,
+    required this.rowCount,
+  });
+
+  @override
+  State<_SyncStatusBar> createState() => _SyncStatusBarState();
+}
+
+class _SyncStatusBarState extends State<_SyncStatusBar> {
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && widget.lastSyncedAt != null) {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  String _formatLastSyncedAgo(DateTime? lastSynced) {
+    if (lastSynced == null) return 'Never synced';
+    final diff = DateTime.now().toUtc().difference(lastSynced.toUtc());
+    if (diff.inSeconds < 5) return 'Last synced just now';
+    if (diff.inSeconds < 60) return 'Last synced ${diff.inSeconds}s ago';
+    if (diff.inMinutes < 60) return 'Last synced ${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return 'Last synced ${diff.inHours}h ago';
+    return 'Last synced ${diff.inDays}d ago';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final syncedText = _formatLastSyncedAgo(widget.lastSyncedAt);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: widget.isOffline
+            ? Colors.amber.shade100
+            : Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            widget.isOffline ? Icons.cloud_off : Icons.storage_rounded,
+            size: 16,
+            color: widget.isOffline
+                ? Colors.amber.shade900
+                : Colors.teal.shade700,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              widget.isOffline
+                  ? 'Offline Cache • $syncedText'
+                  : 'SQLite Cache • $syncedText',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: widget.isOffline ? Colors.amber.shade900 : null,
+              ),
+            ),
+          ),
+          Text(
+            '${widget.rowCount} rows',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
       ),
     );
   }

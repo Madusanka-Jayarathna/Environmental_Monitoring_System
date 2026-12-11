@@ -87,23 +87,6 @@ class WsService {
       if (msgType == 'reading') {
         final reading = Reading.fromJson(payload);
         _readingController.add(reading);
-
-        // Fallback: if an anomalous reading arrives without a separate event frame
-        if (reading.anomaly) {
-          _eventController.add(
-            Event(
-              id: reading.seq,
-              node: reading.node,
-              ts: reading.ts,
-              type: 'ANOMALY',
-              detail:
-                  'Anomaly (score=${reading.score.toStringAsFixed(2)}, '
-                  'T=${reading.temp.toStringAsFixed(1)}°C, '
-                  'H=${reading.hum.toStringAsFixed(1)}%, '
-                  'M=${reading.moisture.toStringAsFixed(1)}%)',
-            ),
-          );
-        }
       } else if (msgType == 'event') {
         final event = Event.fromJson(payload);
         _eventController.add(event);

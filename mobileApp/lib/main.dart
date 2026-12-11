@@ -1,11 +1,11 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import 'models/reading.dart';
+import 'database/env_repository.dart';
 import 'services/api_service.dart';
 import 'screens/dashboard_screen.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
   runApp(const EnvMonitorApp());
 }
 
@@ -15,6 +15,8 @@ class EnvMonitorApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final apiService = ApiService();
+    final repository = EnvRepository(apiService: apiService);
+
     return MaterialApp(
       title: 'Environmental Monitor',
       debugShowCheckedModeBanner: false,
@@ -22,7 +24,7 @@ class EnvMonitorApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
         useMaterial3: true,
       ),
-      home: DashboardScreen(apiService: apiService, historyLimit: 50),
+      home: DashboardScreen(apiService: apiService, repository: repository, historyLimit: 50),
     );
   }
 }
