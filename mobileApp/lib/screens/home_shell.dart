@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -202,19 +203,40 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _showSettingsDialog() async {
-    final controller = TextEditingController(text: widget.apiService.baseUrl);
-    final updatedUrl = await showDialog<String>(
+    final savedEspHost = await AppDatabase.instance.getEsp32Host() ?? '';
+    if (!mounted) return;
+    final backendController = TextEditingController(
+      text: widget.apiService.baseUrl,
+    );
+    final espController = TextEditingController(text: savedEspHost);
+
+    final result = await showDialog<({String backendUrl, String espHost})>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Backend Settings'),
-        content: TextField(
-          controller: controller,
-          decoration: const InputDecoration(
-            labelText: 'Backend Base URL',
-            hintText: 'http://10.0.2.2:8000',
-            border: OutlineInputBorder(),
-          ),
-          keyboardType: TextInputType.url,
+        title: const Text('Backend & ESP32 Settings'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: backendController,
+              decoration: const InputDecoration(
+                labelText: 'Backend Base URL',
+                hintText: 'http://172.20.10.4:8000',
+                border: OutlineInputBorder(),
+              ),
+              keyboardType: TextInputType.url,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: espController,
+              decoration: const InputDecoration(
+                labelText: 'ESP32 IP (optional, updates MQTT)',
+                hintText: '192.168.1.7',
+                border: OutlineInputBorder(),
+              ),
+              keyboardType: TextInputType.url,
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -226,18 +248,49 @@ class _HomeShellState extends State<HomeShell> {
               backgroundColor: _accent,
               foregroundColor: Colors.white,
             ),
-            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            onPressed: () => Navigator.of(ctx).pop((
+              backendUrl: backendController.text.trim(),
+              espHost: espController.text.trim(),
+            )),
             child: const Text('Save'),
           ),
         ],
       ),
     );
 
-    if (updatedUrl != null && updatedUrl.isNotEmpty && mounted) {
-      widget.apiService.updateBaseUrl(updatedUrl);
-      await AppDatabase.instance.setBackendUrl(updatedUrl);
-      _wsService.connect();
-      unawaited(widget.syncEngine.syncNow(reason: 'settings_url_change'));
+    if (result == null || result.backendUrl.isEmpty || !mounted) return;
+
+    widget.apiService.updateBaseUrl(result.backendUrl);
+    await AppDatabase.instance.setBackendUrl(result.backendUrl);
+    await AppDatabase.instance.setEsp32Host(result.espHost);
+    _wsService.connect();
+    unawaited(widget.syncEngine.syncNow(reason: 'settings_url_change'));
+
+    if (result.espHost.isNotEmpty) {
+      final hostUri = Uri.tryParse(result.backendUrl);
+      final brokerHost = hostUri?.host ?? '';
+      if (brokerHost.isNotEmpty) {
+        final espBase = result.espHost.startsWith('http')
+            ? result.espHost
+            : 'http://${result.espHost}';
+        final brokerUri = 'mqtt://$brokerHost:1883';
+        try {
+          await Dio(
+            BaseOptions(connectTimeout: const Duration(seconds: 4)),
+          ).post<dynamic>('$espBase/config', data: {'broker_uri': brokerUri});
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Updated ESP32 broker to $brokerUri')),
+            );
+          }
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Saved Backend URL; ESP32 update failed: $e')),
+            );
+          }
+        }
+      }
     }
   }
 

@@ -11,6 +11,7 @@ idf_component_register(
         "libStorage/private/OledDisplay.cpp"
         "libNetwork/private/WifiManager.cpp"
         "libNetwork/private/MqttClient.cpp"
+        "libNetwork/private/ConfigHttpServer.cpp"
         "libInference/private/AnomalyDetector.cpp"
     INCLUDE_DIRS 
         ".."
@@ -27,6 +28,7 @@ idf_component_register(
         driver
         esp_adc
         esp_event
+        esp_http_server
         esp_lcd
         esp_netif
         esp_system

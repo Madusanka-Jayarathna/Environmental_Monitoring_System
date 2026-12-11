@@ -272,4 +272,24 @@ class AppDatabase {
     if (rows.isEmpty) return null;
     return rows.first['value'] as String?;
   }
+
+  Future<void> setEsp32Host(String host) async {
+    final db = await database;
+    await db.insert('sync_meta', {
+      'key': 'esp32_host',
+      'value': host.trim(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<String?> getEsp32Host() async {
+    final db = await database;
+    final rows = await db.query(
+      'sync_meta',
+      where: 'key = ?',
+      whereArgs: ['esp32_host'],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['value'] as String?;
+  }
 }

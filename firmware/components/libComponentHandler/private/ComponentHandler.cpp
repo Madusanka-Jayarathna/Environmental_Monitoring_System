@@ -9,6 +9,7 @@
 #include "components/libStorage/public/Storage.h"
 #include "components/libStorage/public/OledDisplay.h"
 #include "components/libNetwork/public/WifiManager.h"
+#include "components/libNetwork/public/ConfigHttpServer.h"
 #include "components/libNetwork/public/MqttClient.h"
 #include <cinttypes>
 #include <cstdio>
@@ -393,6 +394,9 @@ ComponentHandler::run() {
         ESP_LOGE(TAG, "run - Failed to initialize MQTT client");
         return;
     }
+
+    static FIRMWARE::NETWORK::ConfigHttpServer configServer;
+    configServer.start(&mqttClient);
 
     static FIRMWARE::BME280::BME280Firmware bme280(_i2cBusHandle);
     static FIRMWARE::SOIL_MOISTURE::SoilMoistureFirmware soilMoisture(_adcHandle);

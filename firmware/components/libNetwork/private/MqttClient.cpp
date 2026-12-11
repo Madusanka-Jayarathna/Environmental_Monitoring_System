@@ -5,16 +5,21 @@
 #include "components/libNetwork/private/MqttClientImpl.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 
 namespace FIRMWARE {
 namespace NETWORK {
 
 namespace {
 constexpr const char *TAG = "MqttClient";
+constexpr const char *kNvsNetNs = "network";
+constexpr const char *kNvsBrokerKey = "broker_uri";
 } // namespace
 
 void
@@ -80,8 +85,21 @@ MqttClient::init() {
         return false;
     }
 
+    // Check NVS for a dynamically saved broker URI; fall back to compile-time option
+    std::strncpy(impl->_brokerUri, _opt._mqttBrokerURL ? _opt._mqttBrokerURL : "", sizeof(impl->_brokerUri) - 1);
+    impl->_brokerUri[sizeof(impl->_brokerUri) - 1] = '\0';
+
+    nvs_handle_t nvsHandle = 0;
+    if (nvs_open(kNvsNetNs, NVS_READONLY, &nvsHandle) == ESP_OK) {
+        size_t len = sizeof(impl->_brokerUri);
+        if (nvs_get_str(nvsHandle, kNvsBrokerKey, impl->_brokerUri, &len) == ESP_OK && impl->_brokerUri[0] != '\0') {
+            ESP_LOGI(TAG, "Loaded broker URI from NVS: %s", impl->_brokerUri);
+        }
+        nvs_close(nvsHandle);
+    }
+
     esp_mqtt_client_config_t mqttCfg = {};
-    mqttCfg.broker.address.uri                  = _opt._mqttBrokerURL;
+    mqttCfg.broker.address.uri                  = impl->_brokerUri;
     mqttCfg.session.keepalive                   = static_cast<int>(_opt._keepaliveSec);
     mqttCfg.network.reconnect_timeout_ms        = 2000;
     mqttCfg.network.timeout_ms                  = 3000;
@@ -105,7 +123,7 @@ MqttClient::init() {
 
     _impl = impl;
     ESP_LOGI(TAG, "init - MqttClient configured for %s (topic=%s)",
-             _opt._mqttBrokerURL, _opt._publishTopic);
+             impl->_brokerUri, _opt._publishTopic);
     return true;
 }
 
@@ -207,6 +225,71 @@ MqttClient::stepReconnectBackoff(bool wifiConnected) {
         esp_mqtt_client_reconnect(impl->_client);
         impl->_currentBackoffMs = std::min<uint32_t>(impl->_currentBackoffMs * 2, 30000);
     }
+}
+
+const char *
+MqttClient::brokerUri() const {
+    auto *impl = static_cast<MqttClientImpl *>(_impl);
+    if (impl != nullptr && impl->_brokerUri[0] != '\0') {
+        return impl->_brokerUri;
+    }
+    return _opt._mqttBrokerURL;
+}
+
+bool
+MqttClient::updateBrokerUri(const char *newUri) {
+    auto *impl = static_cast<MqttClientImpl *>(_impl);
+    if (impl == nullptr || impl->_client == nullptr || newUri == nullptr) {
+        return false;
+    }
+    const size_t len = std::strlen(newUri);
+    if (len == 0 || len >= sizeof(impl->_brokerUri)) {
+        return false;
+    }
+    if (std::strncmp(newUri, "mqtt://", 7) != 0 && std::strncmp(newUri, "mqtts://", 8) != 0) {
+        ESP_LOGW(TAG, "updateBrokerUri - Invalid URI scheme: %s", newUri);
+        return false;
+    }
+
+    nvs_handle_t nvsHandle = 0;
+    esp_err_t err = nvs_open(kNvsNetNs, NVS_READWRITE, &nvsHandle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "updateBrokerUri - nvs_open failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    err = nvs_set_str(nvsHandle, kNvsBrokerKey, newUri);
+    if (err == ESP_OK) {
+        err = nvs_commit(nvsHandle);
+    }
+    nvs_close(nvsHandle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "updateBrokerUri - NVS save failed: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    std::strncpy(impl->_brokerUri, newUri, sizeof(impl->_brokerUri) - 1);
+    impl->_brokerUri[sizeof(impl->_brokerUri) - 1] = '\0';
+
+    const bool wasStarted = impl->_started.load();
+    if (wasStarted) {
+        esp_mqtt_client_stop(impl->_client);
+        impl->_connected.store(false);
+    }
+
+    err = esp_mqtt_client_set_uri(impl->_client, impl->_brokerUri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "updateBrokerUri - esp_mqtt_client_set_uri failed: %s", esp_err_to_name(err));
+        if (wasStarted) {
+            esp_mqtt_client_start(impl->_client);
+        }
+        return false;
+    }
+
+    if (wasStarted) {
+        esp_mqtt_client_start(impl->_client);
+    }
+    ESP_LOGI(TAG, "updateBrokerUri - Saved & switched MQTT broker to %s", impl->_brokerUri);
+    return true;
 }
 
 

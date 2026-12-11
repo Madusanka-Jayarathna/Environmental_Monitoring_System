@@ -15,6 +15,7 @@ namespace NETWORK {
 
 struct MqttClientImpl {
     MqttClient::Option          _opt{};
+    char                        _brokerUri[128]     = {};
     esp_mqtt_client_handle_t    _client = nullptr;
     SemaphoreHandle_t           _pubackSem = nullptr;
     std::atomic<bool>           _connected{false};
