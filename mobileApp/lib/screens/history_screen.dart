@@ -8,6 +8,7 @@ import '../utils/formatters.dart';
 import 'smoke_test_screen.dart';
 
 enum HistoryRange {
+  recent('Recent (5m)'),
   lastHour('Last Hour'),
   lastDay('Last Day'),
   last7Days('Last 7 Days'),
@@ -88,6 +89,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
   ({DateTime start, DateTime end}) _currentBounds() {
     final now = DateTime.now();
     switch (_selectedRange) {
+      case HistoryRange.recent:
+        return (start: now.subtract(const Duration(minutes: 5)), end: now);
       case HistoryRange.lastHour:
         return (start: now.subtract(const Duration(hours: 1)), end: now);
       case HistoryRange.lastDay:
@@ -168,9 +171,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final chronological = _readingsNewestFirst.reversed.toList();
 
     return SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-        children: [
+      child: RefreshIndicator(
+        color: _accent,
+        onRefresh: _fetchReadings,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+          children: [
           GestureDetector(
             onLongPress: () {
               Navigator.of(context).push(
@@ -198,7 +205,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
           _buildHistoryLogHeader(),
           const SizedBox(height: 8),
           _buildHistoryLogList(),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -476,7 +484,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final maxX = bounds.end.millisecondsSinceEpoch.toDouble();
     final spanX = (maxX - minX).clamp(1.0, double.infinity);
 
-    final spots = _downsampleToSpots(points, minX, maxX);
+    final spots = _downsampleToSpots(points, minX, maxX)
+        .where((s) => s.x >= minX && s.x <= maxX)
+        .toList();
+    if (spots.isEmpty) {
+      return const Center(
+        child: Text(
+          'No readings in this window.',
+          style: TextStyle(color: Color(0xFF666666)),
+        ),
+      );
+    }
     double minVal = double.infinity;
     double maxVal = double.negativeInfinity;
 
@@ -490,7 +508,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final xInterval = spanX / 4.0;
 
     return LineChart(
+      key: ValueKey('${_selectedRange.name}_${_selectedMetric.name}_${spots.length}'),
       LineChartData(
+        clipData: const FlClipData.all(),
         minX: minX,
         maxX: maxX,
         minY: minVal - pad,

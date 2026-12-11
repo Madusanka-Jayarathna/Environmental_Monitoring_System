@@ -252,4 +252,24 @@ class AppDatabase {
     if (rows.isEmpty) return null;
     return DateTime.tryParse(rows.first['value'] as String);
   }
+
+  Future<void> setBackendUrl(String url) async {
+    final db = await database;
+    await db.insert('sync_meta', {
+      'key': 'backend_url',
+      'value': url.trim(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<String?> getBackendUrl() async {
+    final db = await database;
+    final rows = await db.query(
+      'sync_meta',
+      where: 'key = ?',
+      whereArgs: ['backend_url'],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['value'] as String?;
+  }
 }

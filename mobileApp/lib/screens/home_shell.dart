@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../database/app_database.dart';
 import '../database/env_repository.dart';
 import '../models/event.dart';
 import '../models/reading.dart';
@@ -104,6 +105,12 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _bootstrapFromCache() async {
+    final savedUrl = await AppDatabase.instance.getBackendUrl();
+    if (savedUrl != null && savedUrl.isNotEmpty) {
+      widget.apiService.updateBaseUrl(savedUrl);
+      _wsService.connect();
+    }
+
     final cached = await widget.repository.loadCachedState(
       limit: widget.historyLimit,
     );
@@ -194,6 +201,46 @@ class _HomeShellState extends State<HomeShell> {
     _wsService.connect();
   }
 
+  Future<void> _showSettingsDialog() async {
+    final controller = TextEditingController(text: widget.apiService.baseUrl);
+    final updatedUrl = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Backend Settings'),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(
+            labelText: 'Backend Base URL',
+            hintText: 'http://10.0.2.2:8000',
+            border: OutlineInputBorder(),
+          ),
+          keyboardType: TextInputType.url,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: _accent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+
+    if (updatedUrl != null && updatedUrl.isNotEmpty && mounted) {
+      widget.apiService.updateBaseUrl(updatedUrl);
+      await AppDatabase.instance.setBackendUrl(updatedUrl);
+      _wsService.connect();
+      unawaited(widget.syncEngine.syncNow(reason: 'settings_url_change'));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -218,6 +265,7 @@ class _HomeShellState extends State<HomeShell> {
               if (!mounted) return;
               setState(() => _alertHistory = []);
             },
+            onOpenSettings: _showSettingsDialog,
           ),
           HistoryScreen(
             apiService: widget.apiService,

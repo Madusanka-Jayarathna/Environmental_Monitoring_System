@@ -20,6 +20,7 @@ class DashboardScreen extends StatelessWidget {
   final Future<void> Function() onRefresh;
   final VoidCallback onDismissBanner;
   final Future<void> Function() onClearAlerts;
+  final VoidCallback onOpenSettings;
 
   const DashboardScreen({
     super.key,
@@ -34,6 +35,7 @@ class DashboardScreen extends StatelessWidget {
     required this.onRefresh,
     required this.onDismissBanner,
     required this.onClearAlerts,
+    required this.onOpenSettings,
   });
 
   static const Color _accent = Color(0xFF95008D);
@@ -50,28 +52,43 @@ class DashboardScreen extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: GestureDetector(
-              onLongPress: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => SmokeTestScreen(apiService: apiService),
-                  ),
-                );
-              },
-              child: const FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'Farm Sensor Dashboard',
-                  maxLines: 1,
-                  style: TextStyle(
-                    fontSize: 25,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF111111),
-                    letterSpacing: -0.5,
+            child: Row(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    onLongPress: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              SmokeTestScreen(apiService: apiService),
+                        ),
+                      );
+                    },
+                    child: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Farm Sensor Dashboard',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 25,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF111111),
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-              ),
+                IconButton(
+                  tooltip: 'Settings',
+                  icon: const Icon(
+                    Icons.settings_outlined,
+                    color: Color(0xFF555555),
+                  ),
+                  onPressed: onOpenSettings,
+                ),
+              ],
             ),
           ),
           Expanded(
