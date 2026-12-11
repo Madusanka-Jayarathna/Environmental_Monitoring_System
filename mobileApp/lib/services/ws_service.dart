@@ -39,6 +39,8 @@ class WsService {
 
   void connect() {
     if (_disposed) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _cleanupSocket();
 
     final wsUri = _buildWsUri();

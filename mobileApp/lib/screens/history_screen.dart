@@ -1,0 +1,721 @@
+import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter/material.dart';
+
+import '../database/env_repository.dart';
+import '../models/reading.dart';
+import '../services/api_service.dart';
+import '../utils/formatters.dart';
+import 'smoke_test_screen.dart';
+
+enum HistoryRange {
+  lastHour('Last Hour'),
+  lastDay('Last Day'),
+  last7Days('Last 7 Days'),
+  last30Days('Last 30 Days'),
+  custom('Custom');
+
+  final String label;
+  const HistoryRange(this.label);
+}
+
+enum HistoryMetric {
+  temp('Temperature', '°C'),
+  hum('Humidity', '%'),
+  pressure('Pressure', 'hPa'),
+  moisture('Soil Moisture', '%');
+
+  final String label;
+  final String unit;
+  const HistoryMetric(this.label, this.unit);
+
+  double extract(Reading r) {
+    switch (this) {
+      case HistoryMetric.temp:
+        return r.temp;
+      case HistoryMetric.hum:
+        return r.hum;
+      case HistoryMetric.pressure:
+        return r.pressure;
+      case HistoryMetric.moisture:
+        return r.moisture;
+    }
+  }
+}
+
+class HistoryScreen extends StatefulWidget {
+  final ApiService apiService;
+  final EnvRepository repository;
+
+  const HistoryScreen({
+    super.key,
+    required this.apiService,
+    required this.repository,
+  });
+
+  @override
+  State<HistoryScreen> createState() => _HistoryScreenState();
+}
+
+class _HistoryScreenState extends State<HistoryScreen> {
+  static const Color _accent = Color(0xFF95008D);
+  static const Color _chartLine = Color(0xFFFF5722);
+
+  HistoryRange _selectedRange = HistoryRange.last7Days;
+  HistoryMetric _selectedMetric = HistoryMetric.temp;
+
+  late DateTime _fromDate;
+  late DateTime _toDate;
+  bool _fetching = false;
+  List<Reading> _readingsNewestFirst = [];
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    _toDate = DateTime(now.year, now.month, now.day, 23, 59, 59);
+    _fromDate = _toDate.subtract(const Duration(days: 7));
+    _loadFromCache();
+  }
+
+  Future<void> _loadFromCache() async {
+    final cached = await widget.repository.loadCachedState(limit: 500);
+    if (!mounted) return;
+    setState(() {
+      _readingsNewestFirst = _filterByRange(cached.readings);
+    });
+  }
+
+  ({DateTime start, DateTime end}) _currentBounds() {
+    final now = DateTime.now();
+    switch (_selectedRange) {
+      case HistoryRange.lastHour:
+        return (start: now.subtract(const Duration(hours: 1)), end: now);
+      case HistoryRange.lastDay:
+        return (start: now.subtract(const Duration(days: 1)), end: now);
+      case HistoryRange.last7Days:
+        return (start: now.subtract(const Duration(days: 7)), end: now);
+      case HistoryRange.last30Days:
+        return (start: now.subtract(const Duration(days: 30)), end: now);
+      case HistoryRange.custom:
+        return (
+          start: DateTime(_fromDate.year, _fromDate.month, _fromDate.day),
+          end: DateTime(_toDate.year, _toDate.month, _toDate.day, 23, 59, 59),
+        );
+    }
+  }
+
+  List<Reading> _filterByRange(List<Reading> all) {
+    final bounds = _currentBounds();
+    return all.where((r) {
+      final local = r.ts.toLocal();
+      return !local.isBefore(bounds.start) && !local.isAfter(bounds.end);
+    }).toList();
+  }
+
+  Future<void> _fetchReadings() async {
+    setState(() => _fetching = true);
+    try {
+      final bounds = _currentBounds();
+      final remote = await widget.apiService.fetchHistoryRange(
+        start: bounds.start,
+        end: bounds.end,
+        buckets: 60,
+      );
+      if (!mounted) return;
+      setState(() {
+        _readingsNewestFirst = remote.reversed.toList();
+      });
+    } catch (_) {
+      final cached = await widget.repository.loadCachedState(limit: 500);
+      if (!mounted) return;
+      setState(() {
+        _readingsNewestFirst = _filterByRange(cached.readings);
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _fetching = false);
+      }
+    }
+  }
+
+  Future<void> _pickDate({required bool isFrom}) async {
+    if (_selectedRange != HistoryRange.custom) return;
+    final initial = isFrom ? _fromDate : _toDate;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now().add(const Duration(days: 1)),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (isFrom) {
+        _fromDate = picked;
+        if (_fromDate.isAfter(_toDate)) {
+          _toDate = picked;
+        }
+      } else {
+        _toDate = picked;
+        if (_toDate.isBefore(_fromDate)) {
+          _fromDate = picked;
+        }
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final chronological = _readingsNewestFirst.reversed.toList();
+
+    return SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        children: [
+          GestureDetector(
+            onLongPress: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      SmokeTestScreen(apiService: widget.apiService),
+                ),
+              );
+            },
+            child: const Text(
+              'Farm Sensor History',
+              style: TextStyle(
+                fontSize: 28,
+                fontWeight: FontWeight.w800,
+                color: Color(0xFF111111),
+                letterSpacing: -0.5,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          _buildFilterCard(),
+          const SizedBox(height: 16),
+          _buildChartCard(chronological),
+          const SizedBox(height: 20),
+          _buildHistoryLogHeader(),
+          const SizedBox(height: 8),
+          _buildHistoryLogList(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFilterCard() {
+    final isCustom = _selectedRange == HistoryRange.custom;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A000000),
+            blurRadius: 8,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: HistoryRange.values.map((range) {
+              final selected = _selectedRange == range;
+              return ChoiceChip(
+                label: Text(
+                  range.label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: selected ? Colors.white : const Color(0xFF111111),
+                  ),
+                ),
+                selected: selected,
+                showCheckmark: false,
+                selectedColor: _accent,
+                backgroundColor: Colors.white,
+                side: BorderSide(
+                  color: selected ? _accent : const Color(0xFFD1D5DB),
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                onSelected: (_) {
+                  setState(() {
+                    _selectedRange = range;
+                  });
+                  _loadFromCache();
+                },
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 12),
+          Opacity(
+            opacity: isCustom ? 1.0 : 0.45,
+            child: Row(
+              children: [
+                const Text(
+                  'From:',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF111111),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _DateField(
+                    label: formatDateLabel(_fromDate),
+                    enabled: isCustom,
+                    onTap: () => _pickDate(isFrom: true),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Text(
+                  'To:',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF111111),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _DateField(
+                    label: formatDateLabel(_toDate),
+                    enabled: isCustom,
+                    onTap: () => _pickDate(isFrom: false),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 44,
+            child: ElevatedButton.icon(
+              onPressed: _fetching ? null : _fetchReadings,
+              icon: _fetching
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.sync, size: 18),
+              label: const Text(
+                'Fetch Readings',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: _accent,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                elevation: 0,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChartCard(List<Reading> chronological) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A000000),
+            blurRadius: 8,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Historical Readings (${_selectedMetric.label})',
+            style: const TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF111111),
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (chronological.length < 2)
+            const SizedBox(
+              height: 180,
+              child: Center(
+                child: Text(
+                  'Need at least 2 readings in this range to plot.',
+                  style: TextStyle(color: Color(0xFF666666)),
+                ),
+              ),
+            )
+          else
+            SizedBox(
+              height: 190,
+              child: _buildLineChart(chronological),
+            ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: HistoryMetric.values.map((metric) {
+              final selected = _selectedMetric == metric;
+              return ChoiceChip(
+                label: Text(
+                  metric.label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: selected
+                        ? const Color(0xFF1B4332)
+                        : const Color(0xFF111111),
+                  ),
+                ),
+                selected: selected,
+                showCheckmark: true,
+                checkmarkColor: const Color(0xFF1B4332),
+                selectedColor: const Color(0xFFD8EFE4),
+                backgroundColor: Colors.white,
+                side: BorderSide(
+                  color: selected
+                      ? const Color(0xFF95D5B2)
+                      : const Color(0xFFD1D5DB),
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                onSelected: (_) {
+                  setState(() => _selectedMetric = metric);
+                },
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<FlSpot> _downsampleToSpots(
+    List<Reading> points,
+    double minX,
+    double maxX, {
+    int maxBuckets = 60,
+  }) {
+    if (points.length <= maxBuckets) {
+      return points
+          .map(
+            (r) => FlSpot(
+              r.ts.toLocal().millisecondsSinceEpoch.toDouble(),
+              _selectedMetric.extract(r),
+            ),
+          )
+          .toList();
+    }
+
+    final span = (maxX - minX).clamp(1.0, double.infinity);
+    final bucketWidth = span / maxBuckets;
+    final sums = List<double>.filled(maxBuckets, 0.0);
+    final xSums = List<double>.filled(maxBuckets, 0.0);
+    final counts = List<int>.filled(maxBuckets, 0);
+
+    for (final r in points) {
+      final x = r.ts.toLocal().millisecondsSinceEpoch.toDouble();
+      final idx = ((x - minX) / bucketWidth).floor().clamp(0, maxBuckets - 1);
+      sums[idx] += _selectedMetric.extract(r);
+      xSums[idx] += x;
+      counts[idx] += 1;
+    }
+
+    final spots = <FlSpot>[];
+    for (int i = 0; i < maxBuckets; i++) {
+      if (counts[i] > 0) {
+        spots.add(FlSpot(xSums[i] / counts[i], sums[i] / counts[i]));
+      }
+    }
+    return spots;
+  }
+
+  String _formatAxisTimestamp(double ms, double spanMs) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms.toInt()).toLocal();
+    const oneDayMs = 86400000.0;
+    if (spanMs <= 2 * oneDayMs) {
+      return formatHm(dt);
+    }
+    if (spanMs <= 180 * oneDayMs) {
+      final mm = dt.month.toString().padLeft(2, '0');
+      final dd = dt.day.toString().padLeft(2, '0');
+      return '$mm/$dd';
+    }
+    final mm = dt.month.toString().padLeft(2, '0');
+    final yy = (dt.year % 100).toString().padLeft(2, '0');
+    return '$mm/$yy';
+  }
+
+  Widget _buildLineChart(List<Reading> points) {
+    final bounds = _currentBounds();
+    final minX = bounds.start.millisecondsSinceEpoch.toDouble();
+    final maxX = bounds.end.millisecondsSinceEpoch.toDouble();
+    final spanX = (maxX - minX).clamp(1.0, double.infinity);
+
+    final spots = _downsampleToSpots(points, minX, maxX);
+    double minVal = double.infinity;
+    double maxVal = double.negativeInfinity;
+
+    for (final s in spots) {
+      if (s.y < minVal) minVal = s.y;
+      if (s.y > maxVal) maxVal = s.y;
+    }
+
+    final spanY = (maxVal - minVal).abs();
+    final pad = spanY < 0.5 ? 1.0 : spanY * 0.15;
+    final xInterval = spanX / 4.0;
+
+    return LineChart(
+      LineChartData(
+        minX: minX,
+        maxX: maxX,
+        minY: minVal - pad,
+        maxY: maxVal + pad,
+        lineTouchData: LineTouchData(
+          touchTooltipData: LineTouchTooltipData(
+            getTooltipItems: (touchedSpots) {
+              return touchedSpots.map((spot) {
+                final dt = DateTime.fromMillisecondsSinceEpoch(
+                  spot.x.toInt(),
+                ).toLocal();
+                return LineTooltipItem(
+                  '${formatHm(dt)}\n'
+                  '${spot.y.toStringAsFixed(1)} ${_selectedMetric.unit}',
+                  const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12,
+                  ),
+                );
+              }).toList();
+            },
+          ),
+        ),
+        gridData: FlGridData(
+          show: true,
+          drawVerticalLine: true,
+          getDrawingHorizontalLine: (_) => const FlLine(
+            color: Color(0xFFCBD5E1),
+            strokeWidth: 1,
+            dashArray: [4, 4],
+          ),
+          getDrawingVerticalLine: (_) => const FlLine(
+            color: Color(0xFFCBD5E1),
+            strokeWidth: 1,
+            dashArray: [4, 4],
+          ),
+        ),
+        borderData: FlBorderData(
+          show: true,
+          border: Border.all(color: const Color(0xFF334155), width: 1),
+        ),
+        titlesData: FlTitlesData(
+          topTitles: const AxisTitles(
+            sideTitles: SideTitles(showTitles: false),
+          ),
+          rightTitles: const AxisTitles(
+            sideTitles: SideTitles(showTitles: false),
+          ),
+          leftTitles: const AxisTitles(
+            sideTitles: SideTitles(showTitles: false),
+          ),
+          bottomTitles: AxisTitles(
+            sideTitles: SideTitles(
+              showTitles: true,
+              reservedSize: 24,
+              interval: xInterval,
+              getTitlesWidget: (value, meta) {
+                if (value < minX || value > maxX) {
+                  return const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    _formatAxisTimestamp(value, spanX),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: Color(0xFF666666),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        lineBarsData: [
+          LineChartBarData(
+            spots: spots,
+            isCurved: true,
+            curveSmoothness: 0.25,
+            color: _chartLine,
+            barWidth: 2.5,
+            dotData: FlDotData(
+              show: spots.length <= 40,
+              getDotPainter: (spot, percent, bar, index) => FlDotCirclePainter(
+                radius: 3.0,
+                color: _chartLine,
+                strokeWidth: 1.5,
+                strokeColor: Colors.white,
+              ),
+            ),
+            belowBarData: BarAreaData(
+              show: true,
+              color: _chartLine.withValues(alpha: 0.2),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHistoryLogHeader() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'History Log',
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFF111111),
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          'Showing ${_readingsNewestFirst.length} readings',
+          style: const TextStyle(fontSize: 13, color: Color(0xFF666666)),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHistoryLogList() {
+    if (_readingsNewestFirst.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 24),
+        child: Center(
+          child: Text(
+            'No readings found for this range.',
+            style: TextStyle(color: Color(0xFF666666)),
+          ),
+        ),
+      );
+    }
+
+    return ListView.separated(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      itemCount: _readingsNewestFirst.length,
+      separatorBuilder: (_, _) => const Divider(height: 16),
+      itemBuilder: (context, index) {
+        final r = _readingsNewestFirst[index];
+        return Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Sample: #${r.seq} • ${formatHms(r.ts)}',
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF111111),
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    'T: ${r.temp.toStringAsFixed(1)}°C | '
+                    'H: ${r.hum.toStringAsFixed(1)}% | '
+                    'P: ${r.pressure.toStringAsFixed(1)} hPa | '
+                    'M: ${r.moisture.toStringAsFixed(1)}%',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF666666),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(
+              r.anomaly ? Icons.cancel : Icons.check_circle,
+              color: r.anomaly
+                  ? const Color(0xFFDC2626)
+                  : const Color(0xFF16A34A),
+              size: 22,
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _DateField extends StatelessWidget {
+  final String label;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  const _DateField({
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: enabled ? onTap : null,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: const Color(0xFF9CA3AF)),
+          color: Colors.white,
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: const TextStyle(fontSize: 12, color: Color(0xFF111111)),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const Icon(
+              Icons.calendar_today_outlined,
+              size: 15,
+              color: Color(0xFF666666),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

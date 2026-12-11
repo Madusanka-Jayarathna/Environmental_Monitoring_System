@@ -75,4 +75,28 @@ class ApiService {
         .map((item) => Event.fromJson(item as Map<String, dynamic>))
         .toList();
   }
+
+  Future<List<Reading>> fetchHistoryRange({
+    required DateTime start,
+    required DateTime end,
+    int buckets = 60,
+    String? node,
+  }) async {
+    final queryParams = <String, dynamic>{
+      'start_ts': start.toUtc().toIso8601String(),
+      'end_ts': end.toUtc().toIso8601String(),
+      'buckets': buckets,
+      if (node != null && node.isNotEmpty) 'node': node,
+    };
+
+    final response = await _dio.get<List<dynamic>>(
+      '/readings/history',
+      queryParameters: queryParams,
+    );
+
+    final data = response.data ?? <dynamic>[];
+    return data
+        .map((item) => Reading.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
 }

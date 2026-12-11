@@ -1,270 +1,114 @@
 import 'dart:async';
-import 'dart:math' as math;
 
-import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
-import '../database/env_repository.dart';
 import '../models/event.dart';
 import '../models/reading.dart';
 import '../services/api_service.dart';
-import '../services/ws_service.dart';
+import '../utils/formatters.dart';
 import 'smoke_test_screen.dart';
 
-enum SensorMetric {
-  temp('Temperature', '°C', Colors.deepOrange),
-  hum('Humidity', '%', Colors.blue),
-  pressure('Pressure', 'hPa', Colors.purple),
-  moisture('Soil Moisture', '%', Colors.teal);
-
-  final String label;
-  final String unit;
-  final Color color;
-
-  const SensorMetric(this.label, this.unit, this.color);
-
-  double extract(Reading r) {
-    switch (this) {
-      case SensorMetric.temp:
-        return r.temp;
-      case SensorMetric.hum:
-        return r.hum;
-      case SensorMetric.pressure:
-        return r.pressure;
-      case SensorMetric.moisture:
-        return r.moisture;
-    }
-  }
-}
-
-class DashboardScreen extends StatefulWidget {
+class DashboardScreen extends StatelessWidget {
   final ApiService apiService;
-  final EnvRepository repository;
-  final int historyLimit;
+  final List<Reading> readingsNewestFirst;
+  final List<Event> alertHistory;
+  final Event? activeAnomalyBanner;
+  final Reading? activeAnomalyReading;
+  final DateTime? lastSyncedAt;
+  final bool isOnline;
+  final bool initialLoading;
+  final Future<void> Function() onRefresh;
+  final VoidCallback onDismissBanner;
+  final Future<void> Function() onClearAlerts;
 
   const DashboardScreen({
     super.key,
     required this.apiService,
-    required this.repository,
-    this.historyLimit = 50,
+    required this.readingsNewestFirst,
+    required this.alertHistory,
+    required this.activeAnomalyBanner,
+    required this.activeAnomalyReading,
+    required this.lastSyncedAt,
+    required this.isOnline,
+    required this.initialLoading,
+    required this.onRefresh,
+    required this.onDismissBanner,
+    required this.onClearAlerts,
   });
 
-  @override
-  State<DashboardScreen> createState() => _DashboardScreenState();
-}
-
-class _DashboardScreenState extends State<DashboardScreen> {
-  List<Reading> _readingsNewestFirst = [];
-  List<Event> _alertHistory = [];
-  Event? _activeAnomalyBanner;
-
-  DateTime? _lastSyncedAt;
-  bool _isOfflineCache = false;
-  bool _initialLoading = true;
-  SensorMetric _selectedMetric = SensorMetric.temp;
-
-  late final WsService _wsService;
-  StreamSubscription<Reading>? _wsReadingSub;
-  StreamSubscription<Event>? _wsEventSub;
-  StreamSubscription<bool>? _wsConnSub;
-  bool _wsConnected = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _bootstrapFromCacheThenRefresh();
-    _initWebSocket();
-  }
-
-  @override
-  void dispose() {
-    unawaited(
-      widget.repository.flushPendingWrites().catchError(
-        (Object e) => debugPrint('[DashboardScreen] Final flush failed: $e'),
-      ),
-    );
-    widget.repository.dispose();
-    _wsReadingSub?.cancel();
-    _wsEventSub?.cancel();
-    _wsConnSub?.cancel();
-    _wsService.dispose();
-    super.dispose();
-  }
-
-  Future<void> _bootstrapFromCacheThenRefresh() async {
-    // 1. Instant SQLite read (renders cached data immediately even with Wi-Fi off)
-    final cached = await widget.repository.loadCachedState(
-      limit: widget.historyLimit,
-    );
-    if (mounted) {
-      setState(() {
-        _readingsNewestFirst = cached.readings;
-        _alertHistory = cached.events;
-        _lastSyncedAt = cached.lastSyncedAt;
-        _isOfflineCache = cached.fromCacheOnly;
-        if (cached.readings.isNotEmpty) {
-          _initialLoading = false;
-        }
-      });
-    }
-
-    // 2. Fetch-first-then-cache network refresh (reads back from SQLite ONLY)
-    await _refreshFromRepository();
-  }
-
-  Future<void> _refreshFromRepository() async {
-    final result = await widget.repository.refreshFromServer(
-      limit: widget.historyLimit,
-    );
-    if (!mounted) return;
-    setState(() {
-      _readingsNewestFirst = result.readings;
-      _alertHistory = result.events;
-      _lastSyncedAt = result.lastSyncedAt;
-      _isOfflineCache = result.fromCacheOnly;
-      _initialLoading = false;
-    });
-  }
-
-  void _initWebSocket() {
-    _wsService = WsService(
-      httpBaseUrlProvider: () => widget.apiService.baseUrl,
-    );
-
-    _wsConnSub = _wsService.connectionState.listen((connected) {
-      if (!mounted) return;
-      setState(() {
-        _wsConnected = connected;
-        if (connected) {
-          _isOfflineCache = false;
-        }
-      });
-    });
-
-    _wsReadingSub = _wsService.readings.listen((reading) {
-      widget.repository.queueLiveReading(reading);
-      if (!mounted) return;
-      setState(() {
-        _readingsNewestFirst.removeWhere(
-          (r) => r.node == reading.node && r.seq == reading.seq,
-        );
-        _readingsNewestFirst.insert(0, reading);
-        _readingsNewestFirst.sort((a, b) {
-          final tsCmp = b.ts.compareTo(a.ts);
-          return tsCmp != 0 ? tsCmp : b.seq.compareTo(a.seq);
-        });
-        if (_readingsNewestFirst.length > widget.historyLimit) {
-          _readingsNewestFirst.removeRange(
-            widget.historyLimit,
-            _readingsNewestFirst.length,
-          );
-        }
-        _lastSyncedAt = DateTime.now().toUtc();
-        _isOfflineCache = false;
-        _initialLoading = false;
-      });
-    });
-
-    _wsEventSub = _wsService.events.listen((event) {
-      widget.repository.queueLiveEvent(event);
-      if (!mounted) return;
-      SystemSound.play(SystemSoundType.alert);
-      HapticFeedback.heavyImpact();
-
-      setState(() {
-        _activeAnomalyBanner = event;
-        _alertHistory.removeWhere((e) => e.id == event.id);
-        _alertHistory.insert(0, event);
-        _alertHistory.sort((a, b) {
-          final tsCmp = b.ts.compareTo(a.ts);
-          return tsCmp != 0 ? tsCmp : b.id.compareTo(a.id);
-        });
-        if (_alertHistory.length > widget.historyLimit) {
-          _alertHistory.removeRange(
-            widget.historyLimit,
-            _alertHistory.length,
-          );
-        }
-        _lastSyncedAt = DateTime.now().toUtc();
-        _isOfflineCache = false;
-      });
-    });
-
-    _wsService.connect();
-  }
-
-  String _formatTime(DateTime dt) {
-    final local = dt.toLocal();
-    final hh = local.hour.toString().padLeft(2, '0');
-    final mm = local.minute.toString().padLeft(2, '0');
-    final ss = local.second.toString().padLeft(2, '0');
-    return '$hh:$mm:$ss';
-  }
+  static const Color _accent = Color(0xFF95008D);
 
   @override
   Widget build(BuildContext context) {
-    final latest = _readingsNewestFirst.isNotEmpty
-        ? _readingsNewestFirst.first
+    final latest = readingsNewestFirst.isNotEmpty
+        ? readingsNewestFirst.first
         : null;
-    final chronological = _readingsNewestFirst.reversed.toList();
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Farm Sensor Dashboard'),
-        actions: [
+    return SafeArea(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: Chip(
-              avatar: Icon(
-                Icons.circle,
-                size: 10,
-                color: _wsConnected ? Colors.green : Colors.red,
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: GestureDetector(
+              onLongPress: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => SmokeTestScreen(apiService: apiService),
+                  ),
+                );
+              },
+              child: const FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Farm Sensor Dashboard',
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 25,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF111111),
+                    letterSpacing: -0.5,
+                  ),
+                ),
               ),
-              label: Text(
-                _wsConnected ? 'WS Live' : 'WS Offline',
-                style: const TextStyle(fontSize: 11),
-              ),
-              visualDensity: VisualDensity.compact,
             ),
           ),
-          IconButton(
-            tooltip: 'API Smoke Test',
-            icon: const Icon(Icons.bug_report_outlined),
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) =>
-                      SmokeTestScreen(apiService: widget.apiService),
-                ),
-              );
-            },
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          if (_activeAnomalyBanner != null)
-            _buildPersistentAnomalyBanner(_activeAnomalyBanner!),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: _refreshFromRepository,
-              child: _initialLoading
+              color: _accent,
+              onRefresh: onRefresh,
+              child: initialLoading
                   ? const Center(child: CircularProgressIndicator())
-                  : ListView(
+                  : SingleChildScrollView(
                       physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.all(16),
-                      children: [
-                        _buildSyncStatusBar(),
-                        const SizedBox(height: 10),
-                        _buildHeaderRow(latest),
-                        const SizedBox(height: 12),
-                        _buildLatestCardsGrid(latest),
-                        const SizedBox(height: 20),
-                        _buildChartSection(chronological),
-                        const SizedBox(height: 20),
-                        _buildAlertHistorySection(),
-                      ],
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (activeAnomalyBanner != null) ...[
+                            _AnomalyBannerCard(
+                              alert: activeAnomalyBanner!,
+                              reading: activeAnomalyReading ?? latest,
+                              onDismiss: onDismissBanner,
+                            ),
+                            const SizedBox(height: 14),
+                          ],
+                          _SyncStatusPill(
+                            isOnline: isOnline,
+                            lastSyncedAt: lastSyncedAt,
+                          ),
+                          const SizedBox(height: 14),
+                          _SampleMetadataRow(latest: latest),
+                          const SizedBox(height: 14),
+                          _SensorGrid(latest: latest),
+                          const SizedBox(height: 22),
+                          _AlertHistorySection(
+                            alerts: alertHistory,
+                            onClear: onClearAlerts,
+                          ),
+                        ],
+                      ),
                     ),
             ),
           ),
@@ -272,440 +116,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ),
     );
   }
-
-  Widget _buildSyncStatusBar() {
-    final isOffline = _isOfflineCache && !_wsConnected;
-
-    return _SyncStatusBar(
-      isOffline: isOffline,
-      lastSyncedAt: _lastSyncedAt,
-      rowCount: _readingsNewestFirst.length,
-    );
-  }
-
-  Widget _buildPersistentAnomalyBanner(Event alert) {
-    return Material(
-      color: Colors.red.shade800,
-      elevation: 4,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Row(
-          children: [
-            const Icon(
-              Icons.warning_amber_rounded,
-              color: Colors.white,
-              size: 30,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'ANOMALY DETECTED • ${alert.node.toUpperCase()} (${_formatTime(alert.ts)})',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 13,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    alert.detail ?? 'Abnormal environmental reading detected',
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  _activeAnomalyBanner = null;
-                });
-              },
-              style: TextButton.styleFrom(
-                foregroundColor: Colors.white,
-                backgroundColor: Colors.red.shade900,
-              ),
-              child: const Text('DISMISS'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeaderRow(Reading? latest) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          latest != null
-              ? 'Node: ${latest.node} • seq #${latest.seq}'
-              : 'No cached readings yet',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        if (latest != null)
-          Text(
-            'Sample ${_formatTime(latest.ts)}',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-      ],
-    );
-  }
-
-  Widget _buildLatestCardsGrid(Reading? latest) {
-    return GridView.count(
-      crossAxisCount: 2,
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      mainAxisSpacing: 10,
-      crossAxisSpacing: 10,
-      childAspectRatio: 1.55,
-      children: [
-        _MetricCard(
-          title: 'Temperature',
-          value: latest != null ? latest.temp.toStringAsFixed(1) : '--',
-          unit: '°C',
-          icon: Icons.thermostat,
-          color: SensorMetric.temp.color,
-        ),
-        _MetricCard(
-          title: 'Humidity',
-          value: latest != null ? latest.hum.toStringAsFixed(1) : '--',
-          unit: '%',
-          icon: Icons.water_drop,
-          color: SensorMetric.hum.color,
-        ),
-        _MetricCard(
-          title: 'Pressure',
-          value: latest != null ? latest.pressure.toStringAsFixed(1) : '--',
-          unit: 'hPa',
-          icon: Icons.speed,
-          color: SensorMetric.pressure.color,
-        ),
-        _MetricCard(
-          title: 'Soil Moisture',
-          value: latest != null ? latest.moisture.toStringAsFixed(1) : '--',
-          unit: '%',
-          icon: Icons.grass,
-          color: SensorMetric.moisture.color,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildChartSection(List<Reading> chronological) {
-    return Card(
-      elevation: 1,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Last ${chronological.length} Readings (${_selectedMetric.label})',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: SensorMetric.values.map((metric) {
-                return ChoiceChip(
-                  label: Text(metric.label),
-                  selected: _selectedMetric == metric,
-                  onSelected: (_) {
-                    setState(() {
-                      _selectedMetric = metric;
-                    });
-                  },
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 16),
-            if (chronological.length < 2)
-              const SizedBox(
-                height: 220,
-                child: Center(
-                  child: Text('Need at least 2 readings to plot time-series.'),
-                ),
-              )
-            else
-              _buildScrollableLineChart(chronological),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildScrollableLineChart(List<Reading> points) {
-    final spots = <FlSpot>[];
-    double minVal = double.infinity;
-    double maxVal = double.negativeInfinity;
-
-    for (int i = 0; i < points.length; i++) {
-      final y = _selectedMetric.extract(points[i]);
-      spots.add(FlSpot(i.toDouble(), y));
-      if (y < minVal) minVal = y;
-      if (y > maxVal) maxVal = y;
-    }
-
-    final span = (maxVal - minVal).abs();
-    final pad = span < 0.5 ? 1.0 : span * 0.15;
-    final minY = minVal - pad;
-    final maxY = maxVal + pad;
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final chartWidth = math.max(constraints.maxWidth, points.length * 32.0);
-
-        return SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          reverse: true,
-          child: SizedBox(
-            width: chartWidth,
-            height: 240,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 12, right: 16, bottom: 4),
-              child: LineChart(
-                LineChartData(
-                  minX: 0,
-                  maxX: (points.length - 1).toDouble(),
-                  minY: minY,
-                  maxY: maxY,
-                  gridData: const FlGridData(show: true),
-                  borderData: FlBorderData(show: true),
-                  lineTouchData: LineTouchData(
-                    touchTooltipData: LineTouchTooltipData(
-                      getTooltipItems: (touchedSpots) {
-                        return touchedSpots.map((spot) {
-                          final idx = spot.x.toInt();
-                          final r = points[idx];
-                          return LineTooltipItem(
-                            'seq #${r.seq} (${_formatTime(r.ts)})\n'
-                            '${spot.y.toStringAsFixed(2)} ${_selectedMetric.unit}',
-                            const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 12,
-                            ),
-                          );
-                        }).toList();
-                      },
-                    ),
-                  ),
-                  titlesData: FlTitlesData(
-                    topTitles: const AxisTitles(
-                      sideTitles: SideTitles(showTitles: false),
-                    ),
-                    rightTitles: const AxisTitles(
-                      sideTitles: SideTitles(showTitles: false),
-                    ),
-                    leftTitles: AxisTitles(
-                      sideTitles: SideTitles(
-                        showTitles: true,
-                        reservedSize: 48,
-                        getTitlesWidget: (value, meta) => Text(
-                          value.toStringAsFixed(1),
-                          style: const TextStyle(fontSize: 11),
-                        ),
-                      ),
-                    ),
-                    bottomTitles: AxisTitles(
-                      sideTitles: SideTitles(
-                        showTitles: true,
-                        reservedSize: 28,
-                        interval: 5,
-                        getTitlesWidget: (value, meta) {
-                          final idx = value.toInt();
-                          if (idx < 0 || idx >= points.length) {
-                            return const SizedBox.shrink();
-                          }
-                          return Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text(
-                              _formatTime(points[idx].ts),
-                              style: const TextStyle(fontSize: 10),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                  lineBarsData: [
-                    LineChartBarData(
-                      spots: spots,
-                      isCurved: true,
-                      curveSmoothness: 0.2,
-                      color: _selectedMetric.color,
-                      barWidth: 2.5,
-                      dotData: FlDotData(
-                        show: true,
-                        getDotPainter: (spot, percent, bar, index) {
-                          final isAnomaly = points[index].anomaly;
-                          return FlDotCirclePainter(
-                            radius: isAnomaly ? 5.0 : 2.5,
-                            color: isAnomaly
-                                ? Colors.red
-                                : _selectedMetric.color,
-                            strokeWidth: 1,
-                            strokeColor: Colors.white,
-                          );
-                        },
-                      ),
-                      belowBarData: BarAreaData(
-                        show: true,
-                        color: _selectedMetric.color.withValues(alpha: 0.12),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildAlertHistorySection() {
-    return Card(
-      elevation: 1,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Alert History (${_alertHistory.length})',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                if (_alertHistory.isNotEmpty)
-                  TextButton(
-                    onPressed: () async {
-                      await widget.repository.clearCachedEvents();
-                      if (!mounted) return;
-                      setState(() {
-                        _alertHistory = [];
-                      });
-                    },
-                    child: const Text('Clear'),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            if (_alertHistory.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(child: Text('No anomalies detected yet.')),
-              )
-            else
-              ListView.separated(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: _alertHistory.length,
-                separatorBuilder: (_, _) => const Divider(height: 1),
-                itemBuilder: (context, index) {
-                  final alert = _alertHistory[index];
-                  return ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const CircleAvatar(
-                      backgroundColor: Color(0xFFFFEBEE),
-                      child: Icon(Icons.warning, color: Colors.red),
-                    ),
-                    title: Text('${alert.type} • ${alert.node}'),
-                    subtitle: Text(alert.detail ?? 'Anomaly event'),
-                    trailing: Text(
-                      _formatTime(alert.ts),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  );
-                },
-              ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
-class _MetricCard extends StatelessWidget {
-  final String title;
-  final String value;
-  final String unit;
-  final IconData icon;
-  final Color color;
-
-  const _MetricCard({
-    required this.title,
-    required this.value,
-    required this.unit,
-    required this.icon,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      elevation: 1,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              children: [
-                Icon(icon, size: 18, color: color),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: Theme.of(context).textTheme.labelLarge,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text(
-                  value,
-                  style: Theme.of(context).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(width: 4),
-                Text(unit, style: Theme.of(context).textTheme.bodySmall),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SyncStatusBar extends StatefulWidget {
-  final bool isOffline;
+class _SyncStatusPill extends StatefulWidget {
+  final bool isOnline;
   final DateTime? lastSyncedAt;
-  final int rowCount;
 
-  const _SyncStatusBar({
-    required this.isOffline,
+  const _SyncStatusPill({
+    required this.isOnline,
     required this.lastSyncedAt,
-    required this.rowCount,
   });
 
   @override
-  State<_SyncStatusBar> createState() => _SyncStatusBarState();
+  State<_SyncStatusPill> createState() => _SyncStatusPillState();
 }
 
-class _SyncStatusBarState extends State<_SyncStatusBar> {
+class _SyncStatusPillState extends State<_SyncStatusPill> {
   Timer? _ticker;
 
   @override
@@ -724,56 +150,562 @@ class _SyncStatusBarState extends State<_SyncStatusBar> {
     super.dispose();
   }
 
-  String _formatLastSyncedAgo(DateTime? lastSynced) {
-    if (lastSynced == null) return 'Never synced';
-    final diff = DateTime.now().toUtc().difference(lastSynced.toUtc());
-    if (diff.inSeconds < 5) return 'Last synced just now';
-    if (diff.inSeconds < 60) return 'Last synced ${diff.inSeconds}s ago';
-    if (diff.inMinutes < 60) return 'Last synced ${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return 'Last synced ${diff.inHours}h ago';
-    return 'Last synced ${diff.inDays}d ago';
+  @override
+  Widget build(BuildContext context) {
+    final statusColor = widget.isOnline
+        ? const Color(0xFF16A34A)
+        : const Color(0xFFDC2626);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: const Color(0xFFECECEF),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFDCDCE0)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 9,
+            height: 9,
+            decoration: BoxDecoration(
+              color: statusColor,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            widget.isOnline ? 'Online' : 'Offline',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: statusColor,
+            ),
+          ),
+          const Spacer(),
+          Text(
+            'Last Synced: ${formatRelativeTime(widget.lastSyncedAt)}',
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: Color(0xFF111111),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SampleMetadataRow extends StatelessWidget {
+  final Reading? latest;
+
+  const _SampleMetadataRow({required this.latest});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        const Icon(
+          Icons.calendar_today_outlined,
+          size: 16,
+          color: Color(0xFF666666),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            latest != null ? 'Sample: #${latest!.seq}' : 'Sample: --',
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+              color: Color(0xFF111111),
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const Icon(
+          Icons.access_time,
+          size: 16,
+          color: Color(0xFF666666),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          latest != null ? 'Time: ${formatHms(latest!.ts)}' : 'Time: --:--:--',
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w500,
+            color: Color(0xFF111111),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SensorGrid extends StatelessWidget {
+  final Reading? latest;
+
+  const _SensorGrid({required this.latest});
+
+  @override
+  Widget build(BuildContext context) {
+    return GridView.count(
+      crossAxisCount: 2,
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      mainAxisSpacing: 12,
+      crossAxisSpacing: 12,
+      childAspectRatio: 1.48,
+      children: [
+        _MetricCard(
+          title: 'Temperature',
+          value: latest != null ? latest!.temp.toStringAsFixed(1) : '--',
+          unit: '°C',
+          icon: Icons.thermostat_outlined,
+        ),
+        _MetricCard(
+          title: 'Humidity',
+          value: latest != null ? latest!.hum.toStringAsFixed(1) : '--',
+          unit: '%',
+          icon: Icons.water_drop_outlined,
+        ),
+        _MetricCard(
+          title: 'Pressure',
+          value: latest != null ? latest!.pressure.toStringAsFixed(1) : '--',
+          unit: 'hPa',
+          icon: Icons.speed_outlined,
+        ),
+        _MetricCard(
+          title: 'Soil Moisture',
+          value: latest != null ? latest!.moisture.toStringAsFixed(1) : '--',
+          unit: '%',
+          icon: Icons.eco_outlined,
+        ),
+      ],
+    );
+  }
+}
+
+class _MetricCard extends StatelessWidget {
+  final String title;
+  final String value;
+  final String unit;
+  final IconData icon;
+
+  const _MetricCard({
+    required this.title,
+    required this.value,
+    required this.unit,
+    required this.icon,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A000000),
+            blurRadius: 8,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 20, color: DashboardScreen._accent),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF111111),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  value,
+                  style: const TextStyle(
+                    fontSize: 25,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF111111),
+                    letterSpacing: -0.5,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  unit,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFF666666),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AnomalyBannerCard extends StatelessWidget {
+  final Event alert;
+  final Reading? reading;
+  final VoidCallback onDismiss;
+
+  const _AnomalyBannerCard({
+    required this.alert,
+    required this.reading,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scorePct = reading != null
+        ? (reading!.score * 100).round().clamp(0, 100)
+        : 100;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFC81E1E),
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x28000000),
+            blurRadius: 10,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.warning_rounded,
+                  color: Colors.white,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'ANOMALY DETECTED',
+                        maxLines: 1,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '(${formatHms(alert.ts)})',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: onDismiss,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Colors.white, width: 1.5),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text(
+                  'DISMISS',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (reading != null) ...[
+            _BannerReadingLine(
+              icon: Icons.thermostat,
+              text: 'T: ${reading!.temp.toStringAsFixed(2)} °C',
+            ),
+            const SizedBox(height: 3),
+            _BannerReadingLine(
+              icon: Icons.water_drop_outlined,
+              text: 'H: ${reading!.hum.toStringAsFixed(2)} %',
+            ),
+            const SizedBox(height: 3),
+            _BannerReadingLine(
+              icon: Icons.speed,
+              text: 'P: ${reading!.pressure.toStringAsFixed(2)} hPa',
+            ),
+            const SizedBox(height: 3),
+            _BannerReadingLine(
+              icon: Icons.eco_outlined,
+              text: 'M: ${reading!.moisture.toStringAsFixed(2)} %',
+            ),
+            const SizedBox(height: 6),
+          ] else if (alert.detail != null) ...[
+            Text(
+              alert.detail!,
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+            ),
+            const SizedBox(height: 6),
+          ],
+          Text(
+            'score: $scorePct%',
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+              fontSize: 12.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BannerReadingLine extends StatelessWidget {
+  final IconData icon;
+  final String text;
+
+  const _BannerReadingLine({required this.icon, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, color: Colors.white, size: 14),
+        const SizedBox(width: 6),
+        Text(
+          text,
+          style: const TextStyle(color: Colors.white, fontSize: 12.5),
+        ),
+      ],
+    );
+  }
+}
+
+class _AlertHistorySection extends StatelessWidget {
+  final List<Event> alerts;
+  final Future<void> Function() onClear;
+
+  const _AlertHistorySection({
+    required this.alerts,
+    required this.onClear,
+  });
+
+  List<Widget> _buildAlertMetricLines(String? detail) {
+    if (detail == null || detail.isEmpty) {
+      return [
+        const Text(
+          'Abnormal sensor reading detected',
+          style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
+        ),
+      ];
+    }
+    final t = RegExp(r'temp=([0-9.-]+)|T=([0-9.-]+)').firstMatch(detail);
+    final h = RegExp(r'hum=([0-9.-]+)|H=([0-9.-]+)').firstMatch(detail);
+    final p = RegExp(r'pressure=([0-9.-]+)|P=([0-9.-]+)').firstMatch(detail);
+    final m = RegExp(r'moisture=([0-9.-]+)|M=([0-9.-]+)').firstMatch(detail);
+
+    if (t != null || h != null || p != null || m != null) {
+      final line1 = <String>[
+        if (t != null) 'T: ${t.group(1) ?? t.group(2)}°C',
+        if (h != null) 'H: ${h.group(1) ?? h.group(2)}%',
+      ].join('   ');
+      final line2 = <String>[
+        if (p != null) 'P: ${p.group(1) ?? p.group(2)}hPa',
+        if (m != null) 'M: ${m.group(1) ?? m.group(2)}%',
+      ].join('   ');
+
+      return [
+        if (line1.isNotEmpty)
+          Text(
+            line1,
+            style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
+          ),
+        if (line2.isNotEmpty)
+          Text(
+            line2,
+            style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
+          ),
+      ];
+    }
+
+    return [
+      Text(
+        detail,
+        style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
-    final syncedText = _formatLastSyncedAgo(widget.lastSyncedAt);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: widget.isOffline
-            ? Colors.amber.shade100
-            : Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            widget.isOffline ? Icons.cloud_off : Icons.storage_rounded,
-            size: 16,
-            color: widget.isOffline
-                ? Colors.amber.shade900
-                : Colors.teal.shade700,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              widget.isOffline
-                  ? 'Offline Cache • $syncedText'
-                  : 'SQLite Cache • $syncedText',
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Alert History',
               style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: widget.isOffline ? Colors.amber.shade900 : null,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF111111),
               ),
             ),
+            if (alerts.isNotEmpty)
+              TextButton(
+                onPressed: onClear,
+                style: TextButton.styleFrom(
+                  foregroundColor: DashboardScreen._accent,
+                ),
+                child: const Text(
+                  'Clear',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        if (alerts.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Center(
+              child: Text(
+                'No anomalies detected yet.',
+                style: TextStyle(color: Color(0xFF666666)),
+              ),
+            ),
+          )
+        else
+          ListView.separated(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: alerts.length,
+            separatorBuilder: (_, _) => const Divider(height: 16),
+            itemBuilder: (context, index) {
+              final alert = alerts[index];
+              final scoreMatch = RegExp(
+                r'score=([0-9.]+)',
+              ).firstMatch(alert.detail ?? '');
+              final scorePct = scoreMatch != null
+                  ? (double.tryParse(scoreMatch.group(1)!) ?? 0.0) * 100
+                  : null;
+
+              return Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFECECEF),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(
+                      Icons.warning_amber_rounded,
+                      color: Color(0xFFDC2626),
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'Anomaly Detected',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF111111),
+                              ),
+                            ),
+                            if (scorePct != null)
+                              Text(
+                                'Score: ${scorePct.round()}%',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF666666),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          formatRelativeTime(alert.ts),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF666666),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        ..._buildAlertMetricLines(alert.detail),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
-          Text(
-            '${widget.rowCount} rows',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-      ),
+      ],
     );
   }
 }

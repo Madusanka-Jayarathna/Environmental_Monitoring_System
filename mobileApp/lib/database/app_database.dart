@@ -131,6 +131,45 @@ class AppDatabase {
     }).toList();
   }
 
+  Future<int> getLastLocalSeq({String? node}) async {
+    final db = await database;
+    final hasNode = node != null && node.isNotEmpty;
+    final rows = await db.rawQuery(
+      hasNode
+          ? 'SELECT MAX(seq) AS max_seq FROM readings WHERE node = ?'
+          : 'SELECT MAX(seq) AS max_seq FROM readings',
+      hasNode ? [node] : null,
+    );
+    if (rows.isEmpty || rows.first['max_seq'] == null) return 0;
+    return (rows.first['max_seq'] as num).toInt();
+  }
+
+  Future<int> getReadingsCount({String? node}) async {
+    final db = await database;
+    final hasNode = node != null && node.isNotEmpty;
+    final rows = await db.rawQuery(
+      hasNode
+          ? 'SELECT COUNT(*) AS cnt FROM readings WHERE node = ?'
+          : 'SELECT COUNT(*) AS cnt FROM readings',
+      hasNode ? [node] : null,
+    );
+    if (rows.isEmpty || rows.first['cnt'] == null) return 0;
+    return (rows.first['cnt'] as num).toInt();
+  }
+
+  Future<int> getLastLocalEventId({String? node}) async {
+    final db = await database;
+    final hasNode = node != null && node.isNotEmpty;
+    final rows = await db.rawQuery(
+      hasNode
+          ? 'SELECT MAX(id) AS max_id FROM events WHERE node = ?'
+          : 'SELECT MAX(id) AS max_id FROM events',
+      hasNode ? [node] : null,
+    );
+    if (rows.isEmpty || rows.first['max_id'] == null) return 0;
+    return (rows.first['max_id'] as num).toInt();
+  }
+
   // --- Events DAO ---
 
   Future<void> upsertEvents(
