@@ -42,12 +42,36 @@ MqttClientImpl::onMqttEvent(void *handlerArgs, esp_event_base_t base, int32_t ev
             ESP_LOGW(TAG, "MQTT_EVENT_DISCONNECTED");
             break;
 
-        case MQTT_EVENT_PUBLISHED:
-            impl->_lastAckedMsgId.store(event->msg_id);
-            if (impl->_pubackSem != nullptr && event->msg_id == impl->_pendingMsgId.load()) {
+        case MQTT_EVENT_PUBLISHED: {
+            const int msgId = event->msg_id;
+            impl->_lastAckedMsgId.store(msgId);
+
+            bool signalBatch = false;
+            portENTER_CRITICAL(&impl->_batchLock);
+            if (impl->_batchActive) {
+                for (size_t i = 0; i < impl->_batchSize; ++i) {
+                    if (impl->_batchMsgIds[i] == msgId && !impl->_batchAcked[i]) {
+                        impl->_batchAcked[i] = true;
+                        if (impl->_batchPending > 0) {
+                            --impl->_batchPending;
+                        }
+                        if (impl->_batchPending == 0) {
+                            signalBatch = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            portEXIT_CRITICAL(&impl->_batchLock);
+
+            if (signalBatch && impl->_batchDoneSem != nullptr) {
+                xSemaphoreGive(impl->_batchDoneSem);
+            }
+            if (impl->_pubackSem != nullptr && msgId == impl->_pendingMsgId.load()) {
                 xSemaphoreGive(impl->_pubackSem);
             }
             break;
+        }
 
         case MQTT_EVENT_ERROR:
             ESP_LOGE(TAG, "MQTT_EVENT_ERROR (type=%d)", event->error_handle ? event->error_handle->error_type : -1);
@@ -70,6 +94,9 @@ MqttClient::~MqttClient() {
         if (impl->_pubackSem != nullptr) {
             vSemaphoreDelete(impl->_pubackSem);
         }
+        if (impl->_batchDoneSem != nullptr) {
+            vSemaphoreDelete(impl->_batchDoneSem);
+        }
         delete impl;
         _impl = nullptr;
     }
@@ -80,7 +107,10 @@ MqttClient::init() {
     auto *impl = new MqttClientImpl();
     impl->_opt = _opt;
     impl->_pubackSem = xSemaphoreCreateBinary();
-    if (impl->_pubackSem == nullptr) {
+    impl->_batchDoneSem = xSemaphoreCreateBinary();
+    if (impl->_pubackSem == nullptr || impl->_batchDoneSem == nullptr) {
+        if (impl->_pubackSem != nullptr) vSemaphoreDelete(impl->_pubackSem);
+        if (impl->_batchDoneSem != nullptr) vSemaphoreDelete(impl->_batchDoneSem);
         delete impl;
         return false;
     }
@@ -205,6 +235,106 @@ MqttClient::publishJsonAndWaitAck(const char *jsonPayload, uint32_t ackTimeoutMs
     const bool acked = (xSemaphoreTake(impl->_pubackSem, pdMS_TO_TICKS(ackTimeoutMs)) == pdTRUE);
     impl->_pendingMsgId.store(-1);
     return acked;
+}
+
+bool
+MqttClient::publishStatus(const char *statusTopic, const char *jsonPayload) {
+    auto *impl = static_cast<MqttClientImpl *>(_impl);
+    if (impl == nullptr || impl->_client == nullptr || !impl->_connected.load() ||
+        statusTopic == nullptr || jsonPayload == nullptr) {
+        return false;
+    }
+    const int msgId = esp_mqtt_client_publish(
+        impl->_client,
+        statusTopic,
+        jsonPayload,
+        0,    // auto length via strlen
+        0,    // QoS 0 (non-blocking, does not interfere with QoS 1 puback tracking)
+        1     // retain = 1 so backend gets latest snapshot immediately on reconnect
+    );
+    return msgId >= 0;
+}
+
+size_t
+MqttClient::publishBatchAndWaitAck(const char *const *payloads, size_t count, uint32_t ackTimeoutMs) {
+    auto *impl = static_cast<MqttClientImpl *>(_impl);
+    if (impl == nullptr || impl->_client == nullptr || !impl->_connected.load() ||
+        payloads == nullptr || count == 0 || impl->_batchDoneSem == nullptr) {
+        return 0;
+    }
+
+    if (count > MqttClientImpl::kMaxPipelineBatch) {
+        count = MqttClientImpl::kMaxPipelineBatch;
+    }
+
+    xSemaphoreTake(impl->_batchDoneSem, 0);
+
+    portENTER_CRITICAL(&impl->_batchLock);
+    impl->_batchSize = count;
+    impl->_batchPending = count;
+    impl->_batchActive = true;
+    for (size_t i = 0; i < count; ++i) {
+        impl->_batchMsgIds[i] = -1;
+        impl->_batchAcked[i] = false;
+    }
+    portEXIT_CRITICAL(&impl->_batchLock);
+
+    size_t sentCount = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (payloads[i] == nullptr || !impl->_connected.load()) {
+            break;
+        }
+        const int msgId = esp_mqtt_client_publish(
+            impl->_client,
+            _opt._publishTopic,
+            payloads[i],
+            0,    // auto length via strlen
+            1,    // QoS 1
+            0     // retain = 0
+        );
+        if (msgId < 0) {
+            break;
+        }
+        portENTER_CRITICAL(&impl->_batchLock);
+        impl->_batchMsgIds[i] = msgId;
+        portEXIT_CRITICAL(&impl->_batchLock);
+        ++sentCount;
+    }
+
+    if (sentCount == 0) {
+        portENTER_CRITICAL(&impl->_batchLock);
+        impl->_batchActive = false;
+        impl->_batchSize = 0;
+        impl->_batchPending = 0;
+        portEXIT_CRITICAL(&impl->_batchLock);
+        return 0;
+    }
+
+    bool alreadyDone = false;
+    if (sentCount < count) {
+        const size_t unsent = count - sentCount;
+        portENTER_CRITICAL(&impl->_batchLock);
+        impl->_batchSize = sentCount;
+        impl->_batchPending = (impl->_batchPending > unsent) ? (impl->_batchPending - unsent) : 0;
+        alreadyDone = (impl->_batchPending == 0);
+        portEXIT_CRITICAL(&impl->_batchLock);
+    }
+
+    if (!alreadyDone) {
+        xSemaphoreTake(impl->_batchDoneSem, pdMS_TO_TICKS(ackTimeoutMs));
+    }
+
+    size_t contiguousAcked = 0;
+    portENTER_CRITICAL(&impl->_batchLock);
+    while (contiguousAcked < sentCount && impl->_batchAcked[contiguousAcked]) {
+        ++contiguousAcked;
+    }
+    impl->_batchActive = false;
+    impl->_batchSize = 0;
+    impl->_batchPending = 0;
+    portEXIT_CRITICAL(&impl->_batchLock);
+
+    return contiguousAcked;
 }
 
 void

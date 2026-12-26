@@ -33,6 +33,16 @@ class ApiService {
     return response.statusCode == 200 && response.data?['status'] == 'ok';
   }
 
+  Future<Map<String, dynamic>> fetchDeviceStatus({
+    String node = 'node1',
+  }) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/device/status',
+      queryParameters: {'node': node},
+    );
+    return response.data ?? <String, dynamic>{};
+  }
+
   Future<List<Reading>> fetchReadings({
     String? node,
     int limit = 100,
@@ -99,5 +109,32 @@ class ApiService {
     return data
         .map((item) => Reading.fromJson(item as Map<String, dynamic>))
         .toList();
+  }
+
+  /// Streams raw CSV readings directly to [savePath] via the dedicated export endpoint.
+  /// Leaves /readings and /readings/history behavior untouched.
+  Future<void> exportReadingsCsvToFile({
+    required DateTime start,
+    required DateTime end,
+    required String savePath,
+    String? node,
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final queryParams = <String, dynamic>{
+      'start_ts': start.toUtc().toIso8601String(),
+      'end_ts': end.toUtc().toIso8601String(),
+      if (node != null && node.isNotEmpty) 'node': node,
+    };
+
+    await _dio.download(
+      '/readings/export',
+      savePath,
+      queryParameters: queryParams,
+      onReceiveProgress: onProgress,
+      options: Options(
+        receiveTimeout: const Duration(minutes: 5),
+        headers: {'Accept': 'text/csv'},
+      ),
+    );
   }
 }

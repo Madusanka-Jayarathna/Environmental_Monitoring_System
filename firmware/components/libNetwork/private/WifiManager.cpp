@@ -8,6 +8,7 @@
 #include <cinttypes>
 #include <cstring>
 #include "esp_log.h"
+#include "esp_netif_sntp.h"
 #include "esp_wifi.h"
 #include "freertos/task.h"
 
@@ -71,6 +72,17 @@ WifiManagerImpl::onIpEvent(void *arg, esp_event_base_t eventBase, int32_t eventI
     FIRMWARE::UTILS::FirmwareUtils::setStatusPin(impl->_opt._statusLedPin, true);
 
     ESP_LOGI(TAG, "Wi-Fi state: CONNECTED | IP=" IPSTR, IP2STR(&event->ip_info.ip));
+
+    static std::atomic<bool> sntpStarted{false};
+    if (!sntpStarted.exchange(true)) {
+        esp_sntp_config_t sntpCfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+        if (esp_netif_sntp_init(&sntpCfg) == ESP_OK) {
+            ESP_LOGI(TAG, "SNTP started (pool.ntp.org) for UTC wall-clock timestamps");
+        } else {
+            sntpStarted.store(false);
+            ESP_LOGW(TAG, "esp_netif_sntp_init failed");
+        }
+    }
 }
 
 WifiManager::WifiManager() = default;
@@ -160,6 +172,12 @@ WifiManager::init() {
         esp_wifi_start() != ESP_OK) {
         ESP_LOGE(TAG, "init - Failed to configure/start Wi-Fi STA");
         return false;
+    }
+
+    // Disable modem power-save so MQTT keepalives, PUBACKs, and HTTP /config stay responsive.
+    const esp_err_t psErr = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (psErr != ESP_OK) {
+        ESP_LOGW(TAG, "init - esp_wifi_set_ps(WIFI_PS_NONE) failed: %s", esp_err_to_name(psErr));
     }
 
     esp_wifi_set_inactive_time(WIFI_IF_STA, 3);

@@ -54,8 +54,9 @@ esp_err_t handleGetRoot(httpd_req_t *req) {
     const char *currentUri = (mqtt != nullptr && mqtt->brokerUri() != nullptr)
         ? mqtt->brokerUri()
         : "";
+    const bool mqttOk = (mqtt != nullptr) && mqtt->isConnected();
 
-    char html[768];
+    char html[896];
     std::snprintf(
         html, sizeof(html),
         "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -63,12 +64,16 @@ esp_err_t handleGetRoot(httpd_req_t *req) {
         "<body style='font-family:sans-serif;max-width:420px;margin:24px auto;padding:0 16px'>"
         "<h2>ESP32 MQTT Config</h2>"
         "<p>Current Broker: <b>%s</b></p>"
+        "<p>MQTT Status: <b style='color:%s'>%s</b></p>"
         "<form method='POST' action='/config'>"
         "<label>New Broker URI or Host IP:<br>"
         "<input name='broker_uri' value='%s' style='width:100%%;padding:8px;margin:8px 0'></label><br>"
         "<button type='submit' style='padding:10px 18px;background:#95008D;color:#fff;border:0;border-radius:6px'>"
         "Save &amp; Reconnect</button></form></body></html>",
-        currentUri, currentUri
+        currentUri,
+        mqttOk ? "#16A34A" : "#DC2626",
+        mqttOk ? "OK" : "OFF",
+        currentUri
     );
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_sendstr(req, html);

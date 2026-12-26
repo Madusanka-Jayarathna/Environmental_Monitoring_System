@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../database/env_repository.dart';
 import '../models/reading.dart';
@@ -72,7 +75,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
   late DateTime _fromDate;
   late DateTime _toDate;
   bool _fetching = false;
+  bool _exporting = false;
   List<Reading> _readingsNewestFirst = [];
+
+  static const MethodChannel _exportChannel = MethodChannel(
+    'com.envmonitor.mobile_app/export',
+  );
 
   @override
   void initState() {
@@ -142,6 +150,85 @@ class _HistoryScreenState extends State<HistoryScreen> {
     } finally {
       if (mounted) {
         setState(() => _fetching = false);
+      }
+    }
+  }
+
+  String _exportFileName(DateTime start, DateTime end) {
+    String fmt(DateTime dt) {
+      final y = dt.year.toString().padLeft(4, '0');
+      final m = dt.month.toString().padLeft(2, '0');
+      final d = dt.day.toString().padLeft(2, '0');
+      final hh = dt.hour.toString().padLeft(2, '0');
+      final mm = dt.minute.toString().padLeft(2, '0');
+      return '$y$m${d}_$hh$mm';
+    }
+
+    return 'farmsmith_readings_${fmt(start)}_to_${fmt(end)}.csv';
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  Future<void> _exportCsv() async {
+    if (!Platform.isAndroid) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'CSV export to Downloads is currently supported on Android only.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _exporting = true);
+    File? tempFile;
+    try {
+      final bounds = _currentBounds();
+      final fileName = _exportFileName(bounds.start, bounds.end);
+      final tempPath = '${Directory.systemTemp.path}/$fileName';
+      tempFile = File(tempPath);
+
+      await widget.apiService.exportReadingsCsvToFile(
+        start: bounds.start,
+        end: bounds.end,
+        savePath: tempPath,
+      );
+
+      final sizeBytes = await tempFile.length();
+      final savedLocation = await _exportChannel.invokeMethod<String>(
+        'saveCsvToDownloads',
+        {'sourcePath': tempPath, 'fileName': fileName},
+      );
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Exported ${_formatBytes(sizeBytes)} to ${savedLocation ?? fileName}',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('CSV export failed: $e')));
+    } finally {
+      if (tempFile != null) {
+        try {
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+        } catch (_) {}
+      }
+      if (mounted) {
+        setState(() => _exporting = false);
       }
     }
   }
@@ -360,33 +447,79 @@ class _HistoryScreenState extends State<HistoryScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          SizedBox(
-            height: 44,
-            child: ElevatedButton.icon(
-              onPressed: _fetching ? null : _fetchReadings,
-              icon: _fetching
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 44,
+                  child: ElevatedButton.icon(
+                    onPressed: _fetching ? null : _fetchReadings,
+                    icon: _fetching
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.sync, size: 18),
+                    label: const Text(
+                      'Fetch',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
                       ),
-                    )
-                  : const Icon(Icons.sync, size: 18),
-              label: const Text(
-                'Fetch Readings',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: _accent,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _accent,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      elevation: 0,
+                    ),
+                  ),
                 ),
-                elevation: 0,
               ),
-            ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 44,
+                  child: OutlinedButton.icon(
+                    onPressed: _exporting ? null : _exportCsv,
+                    icon: _exporting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: _accent,
+                            ),
+                          )
+                        : const Icon(Icons.download_rounded, size: 18),
+                    label: const Text(
+                      'Export',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _accent,
+                      side: const BorderSide(color: _accent),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

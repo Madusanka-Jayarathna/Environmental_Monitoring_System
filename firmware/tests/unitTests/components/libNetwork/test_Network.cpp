@@ -15,7 +15,7 @@ TEST_CASE("Network: MqttClient::Option defaults", "[libNetwork]")
     TEST_ASSERT_TRUE(std::strcmp(MQTT_BROKER_URL, opt._mqttBrokerURL) == 0);
     TEST_ASSERT_TRUE(std::strcmp(MQTT_NODE, opt._nodeId) == 0);
     TEST_ASSERT_TRUE(std::strcmp("farm/node1/readings", opt._publishTopic) == 0);
-    TEST_ASSERT_EQUAL_UINT32(15, opt._keepaliveSec);
+    TEST_ASSERT_EQUAL_UINT32(60, opt._keepaliveSec);
 }
 
 TEST_CASE("Network: WifiManager::Option defaults and event bits", "[libNetwork]")

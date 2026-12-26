@@ -32,9 +32,11 @@ public:
 
     bool init();
     uint32_t nextSeq();
-    bool appendReading(const reading_t &reading);
+    bool appendReading(const reading_t &reading, bool countAsBuffered = false);
 
     bool commitAckedSeq(uint32_t seq);
+    void onReplayedAcked(size_t count);
+    void resetBufferedRows();
     size_t readUnackedChunk(uint32_t afterSeq, reading_t *outBuffer, size_t maxCount);
 
     uint32_t lastPersistedSeq() const { return _persistedSeq; }
@@ -42,11 +44,13 @@ public:
     uint32_t unackedCount() const {
         return (_persistedSeq > _ackedSeq) ? (_persistedSeq - _ackedSeq) : 0;
     }
+    uint32_t bufferedCount() const { return _bufferedRows; }
     bool isMounted() const { return _isMounted; }
     bool isUsingFallback() const { return !_isMounted && _spiffsMounted; }
 
 private:
     bool initNvs();
+    void recoverMaxSeqFromStorage();
     bool persistU32ToNvs(const char *key, uint32_t value);
     bool mountSpiffs();
     bool mountSdCard();
@@ -56,26 +60,65 @@ private:
     void switchToFallback(const char *reason);
     void rotateIfNeeded();
 
+    struct StreamCursor {
+        bool     valid    = false;
+        size_t   fileIdx  = 0;
+        long     offset   = 0;
+        uint32_t afterSeq = 0;
+    };
+
     const char *activePath() const;
-    const char *rot1Path() const;
-    const char *rot2Path() const;
 
     size_t currentMaxFileSize() const;
-    size_t readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuffer, size_t maxCount);
+    uint32_t readMaxSeqFromTail(const char *path);
+    void resetReplayCursor();
+    size_t readFileAfterSeq(
+        const char *path,
+        size_t fileIdx,
+        uint32_t afterSeq,
+        long startOffset,
+        long *endOffset,
+        reading_t *outBuffer,
+        size_t *outFileIdx,
+        long *outStartOffsets,
+        size_t maxCount
+    );
+    size_t readStreamChunk(
+        const char *const *filesOldestFirst,
+        size_t fileCount,
+        StreamCursor &cursor,
+        uint32_t afterSeq,
+        reading_t *outBuffer,
+        size_t *outFileIdx,
+        long *outStartOffsets,
+        size_t maxCount,
+        size_t &nextFileIdx,
+        long &nextOffset
+    );
 
 private:
     Option          _opt;
-    void             *_mutex        = nullptr;
-    uint32_t          _nvsHandle    = 0;
-    uint32_t          _nextSeq      = 0;
-    uint32_t          _persistedSeq = 0;
-    uint32_t          _ackedSeq     = 0;
-    int64_t           _lastSdRetryUs= 0;
-    bool              _isMounted    = false;
-    bool              _spiffsMounted= false;
-    bool              _spiBusReady  = false;
-    void             *_activeFile   = nullptr;
-    void             *_card         = nullptr;
+    void             *_mutex              = nullptr;
+    uint32_t          _nvsHandle          = 0;
+    uint32_t          _nextSeq            = 0;
+    uint32_t          _persistedSeq       = 0;
+    uint32_t          _ackedSeq           = 0;
+    uint32_t          _bufferedRows       = 0;
+    uint32_t          _lastNvsSeqValue    = 0;
+    uint32_t          _lastNvsAckValue    = 0;
+    int64_t           _lastNvsSeqPersistUs= 0;
+    int64_t           _lastNvsAckPersistUs= 0;
+    int64_t           _lastPersistWriteUs = 0;
+    int64_t           _lastSdRetryUs      = 0;
+    StreamCursor      _spiffsCursor{};
+    StreamCursor      _sdCursor{};
+    bool              _mergeActive        = false;
+    uint32_t          _mergeAfterSeq      = 0;
+    bool              _isMounted          = false;
+    bool              _spiffsMounted      = false;
+    bool              _spiBusReady        = false;
+    void             *_activeFile         = nullptr;
+    void             *_card               = nullptr;
 };
 
 } // namespace STORAGE

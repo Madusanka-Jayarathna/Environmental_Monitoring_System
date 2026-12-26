@@ -1,5 +1,6 @@
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Any
 import paho.mqtt.client as mqtt
 from pydantic import ValidationError
@@ -18,6 +19,13 @@ class MQTTIngestor:
         self._client.on_connect = self._onConnect
         self._client.on_message = self._onMessage
         self._client.on_disconnect = self._onDisconnect
+        self._device_statuses: dict[str, dict[str, Any]] = {}
+
+    def getDeviceStatus(self, node: str = "node1") -> dict[str, Any] | None:
+        status = self._device_statuses.get(node)
+        if status is None:
+            return None
+        return dict(status)
 
     def start(self) -> None:
         logger.info( "Connecting to MQTT broker at %s:%s", settings.mqtt_broker_host, settings.mqtt_broker_port,)
@@ -33,8 +41,9 @@ class MQTTIngestor:
         if reason_code.is_failure:
             logger.error("Failed to connect to MQTT broker: %s", reason_code)
             return
-        logger.info("Connected to MQTT broker; subscribing to '%s' (QoS 1)", settings.mqtt_topic)
+        logger.info("Connected to MQTT broker; subscribing to '%s' (QoS 1) and 'farm/+/status' (QoS 0)", settings.mqtt_topic)
         client.subscribe(settings.mqtt_topic, qos=1)
+        client.subscribe("farm/+/status", qos=0)
 
     def _onDisconnect(self, client: mqtt.Client, userdata: Any, disconnect_flags: mqtt.DisconnectFlags, reason_code: mqtt.ReasonCode, properties: Any, ) -> None:
         logger.warning("Disconnected from MQTT broker (reason=%s)", reason_code)
@@ -42,6 +51,15 @@ class MQTTIngestor:
     def _onMessage(self, client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> None:
         try:
             rawData = json.loads(msg.payload.decode("utf-8"))
+
+            if msg.topic.endswith("/status"):
+                parts = msg.topic.split("/")
+                node_name = rawData.get("node") or (parts[1] if len(parts) >= 3 else "unknown")
+                rawData["node"] = node_name
+                rawData["received_at"] = datetime.now(timezone.utc).isoformat()
+                self._device_statuses[node_name] = rawData
+                return
+
             reading = ReadingPayload.model_validate(rawData)
 
             # Fallback: extract node name from topic 'farm/<node>/readings' if omitted in JSON

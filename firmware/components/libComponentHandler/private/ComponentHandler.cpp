@@ -13,6 +13,7 @@
 #include "components/libNetwork/public/MqttClient.h"
 #include <cinttypes>
 #include <cstdio>
+#include <ctime>
 #include <atomic>
 #include "cJSON.h"
 #include "esp_log.h"
@@ -33,14 +34,17 @@ enum class CommState {
     LIVE
 };
 
-bool publishReadingWithAck(FIRMWARE::NETWORK::MqttClient *mqtt, FIRMWARE::STORAGE::Storage *storage, const FIRMWARE::reading_t &reading) {
+char *serializeReadingJson(const char *nodeId, const FIRMWARE::reading_t &reading) {
     cJSON *root = cJSON_CreateObject();
     if (root == nullptr) {
-        return false;
+        return nullptr;
     }
 
-    cJSON_AddStringToObject(root, "node", mqtt->opt()._nodeId);
+    cJSON_AddStringToObject(root, "node", nodeId);
     cJSON_AddNumberToObject(root, "seq", static_cast<double>(reading.seq));
+    if (reading.epoch_s > 0) {
+        cJSON_AddNumberToObject(root, "ts", static_cast<double>(reading.epoch_s));
+    }
 
     cJSON *metricsObj = cJSON_AddObjectToObject(root, "metrics");
     if (metricsObj != nullptr) {
@@ -54,6 +58,11 @@ bool publishReadingWithAck(FIRMWARE::NETWORK::MqttClient *mqtt, FIRMWARE::STORAG
 
     char *jsonStr = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
+    return jsonStr;
+}
+
+bool publishReadingWithAck(FIRMWARE::NETWORK::MqttClient *mqtt, FIRMWARE::STORAGE::Storage *storage, const FIRMWARE::reading_t &reading) {
+    char *jsonStr = serializeReadingJson(mqtt->opt()._nodeId, reading);
     if (jsonStr == nullptr) {
         return false;
     }
@@ -95,6 +104,9 @@ ComponentHandler::sensorTask(void *pvParameters) {
         reading_t reading = {};
         reading.seq = (ctx->storage != nullptr) ? ctx->storage->nextSeq() : 0;
         reading.timestamp_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+        time_t nowEpoch = 0;
+        std::time(&nowEpoch);
+        reading.epoch_s = (nowEpoch >= 1704067200) ? static_cast<int64_t>(nowEpoch) : 0;
         reading.flags = 0;
 
         float temp = 0.0f;
@@ -129,7 +141,8 @@ ComponentHandler::storageTask(void *pvParameters) {
 
     while (true) {
         if (xQueueReceive(ctx->sensorQueue, &reading, portMAX_DELAY) == pdPASS) {
-            const bool saved = (ctx->storage != nullptr) && ctx->storage->appendReading(reading);
+            const bool mqttConnected = (ctx->mqttClient != nullptr) && ctx->mqttClient->isConnected();
+            const bool saved = (ctx->storage != nullptr) && ctx->storage->appendReading(reading, !mqttConnected);
 
             std::printf("[%s] seq=%" PRIu32 ", timestamp_ms=%" PRIu32 ", temp=%.2f C, hum=%.2f %%, pressure=%.2f hPa, moisture=%.2f %%, flags=0x%04" PRIX32 "\n",
                         saved ? "SD_OK" : "SD_ERR",
@@ -173,6 +186,8 @@ ComponentHandler::commTask(void *pvParameters) {
 
     CommState state = CommState::OFFLINE;
     uint32_t lastSeenConnectCount = 0;
+    int64_t lastStatusPublishUs = 0;
+    constexpr int64_t kStatusPublishIntervalUs = 10 * 1000 * 1000; // 10 s
     static reading_t replayBatch[16];
     reading_t liveReading{};
 
@@ -180,8 +195,36 @@ ComponentHandler::commTask(void *pvParameters) {
         const bool linkUp = ctx->wifiManager->isConnected() && ctx->mqttClient->isConnected();
         const uint32_t currentConnectCount = ctx->mqttClient->connectCount();
 
-        // Detect any fresh MQTT_EVENT_CONNECTED edge -> enter REPLAYING state
-        if (linkUp && currentConnectCount != lastSeenConnectCount) {
+        // Publish periodic retained device status to farm/<node>/status for backend/mobile queries
+        if (linkUp) {
+            const int64_t nowUs = esp_timer_get_time();
+            if (lastStatusPublishUs == 0 || (nowUs - lastStatusPublishUs) >= kStatusPublishIntervalUs) {
+                lastStatusPublishUs = nowUs;
+                const uint32_t flags = ctx->latestReading.flags;
+                const bool sdOk = ctx->storage->isMounted();
+                const char *storageLabel = sdOk ? "SD" : (ctx->storage->isUsingFallback() ? "SPIFFS" : "NONE");
+                char statusTopic[64];
+                char statusJson[256];
+                std::snprintf(statusTopic, sizeof(statusTopic), "farm/%s/status", ctx->mqttClient->opt()._nodeId);
+                std::snprintf(
+                    statusJson, sizeof(statusJson),
+                    "{\"node\":\"%s\",\"air_sensor\":%s,\"moisture_sensor\":%s,\"sd_card\":%s,"
+                    "\"wifi\":true,\"cloud_server\":true,\"storage\":\"%s\","
+                    "\"buffered\":%u,\"uptime_s\":%u}",
+                    ctx->mqttClient->opt()._nodeId,
+                    (flags & (1U << 0)) == 0 ? "true" : "false",
+                    (flags & (1U << 1)) == 0 ? "true" : "false",
+                    sdOk ? "true" : "false",
+                    storageLabel,
+                    static_cast<unsigned>(ctx->storage->bufferedCount()),
+                    static_cast<unsigned>(nowUs / 1000000ULL)
+                );
+                ctx->mqttClient->publishStatus(statusTopic, statusJson);
+            }
+        }
+
+        // Detect any fresh MQTT_EVENT_CONNECTED edge OR recovery from a transient publish timeout while link is still up
+        if (linkUp && (currentConnectCount != lastSeenConnectCount || state == CommState::OFFLINE)) {
             lastSeenConnectCount = currentConnectCount;
             state = CommState::REPLAYING;
             ESP_LOGI(TAG, "comm_task state -> REPLAYING (from seq=%" PRIu32 ", unacked=%" PRIu32 ")", ctx->storage->lastAckedSeq() + 1, ctx->storage->unackedCount());
@@ -210,25 +253,46 @@ ComponentHandler::commTask(void *pvParameters) {
                                  afterSeq, persisted);
                         ctx->storage->commitAckedSeq(persisted);
                     }
+                    ctx->storage->resetBufferedRows();
                     while (xQueueReceive(ctx->publishQueue, &liveReading, 0) == pdPASS) {}
                     state = CommState::LIVE;
                     ESP_LOGI(TAG, "comm_task state -> LIVE (caught up at seq=%" PRIu32 ")", ctx->storage->lastAckedSeq());
                     break;
                 }
 
+                char *jsonPtrs[16] = {};
+                size_t jsonCount = 0;
                 for (size_t i = 0; i < count; ++i) {
-                    if (!ctx->wifiManager->isConnected() || !ctx->mqttClient->isConnected()) {
-                        state = CommState::OFFLINE;
-                        ESP_LOGW(TAG, "Link lost mid-replay at seq=%" PRIu32 " -> OFFLINE", replayBatch[i].seq);
+                    char *s = serializeReadingJson(ctx->mqttClient->opt()._nodeId, replayBatch[i]);
+                    if (s == nullptr) {
                         break;
                     }
+                    jsonPtrs[jsonCount++] = s;
+                }
 
-                    if (publishReadingWithAck(ctx->mqttClient, ctx->storage, replayBatch[i])) {
-                        ESP_LOGI(TAG, "Replayed & acked seq=%" PRIu32 " (remaining=%" PRIu32 ")", replayBatch[i].seq, ctx->storage->unackedCount());
+                const size_t ackedCount = (jsonCount > 0)
+                    ? ctx->mqttClient->publishBatchAndWaitAck(jsonPtrs, jsonCount, 5000)
+                    : 0;
+
+                for (size_t i = 0; i < jsonCount; ++i) {
+                    cJSON_free(jsonPtrs[i]);
+                }
+
+                if (ackedCount > 0) {
+                    const uint32_t lastAcked = replayBatch[ackedCount - 1].seq;
+                    ctx->storage->commitAckedSeq(lastAcked);
+                    ctx->storage->onReplayedAcked(ackedCount);
+                    ESP_LOGI(TAG, "Replayed & acked batch (%zu/%zu) through seq=%" PRIu32 " (buffered=%" PRIu32 ")",
+                             ackedCount, count, lastAcked, ctx->storage->bufferedCount());
+                }
+
+                if (ackedCount < count) {
+                    if (!ctx->wifiManager->isConnected() || !ctx->mqttClient->isConnected()) {
+                        state = CommState::OFFLINE;
+                        ESP_LOGW(TAG, "Link lost mid-replay -> OFFLINE");
                     } else {
-                        ESP_LOGW(TAG, "Replay PUBACK timeout at seq=%" PRIu32 " -> retrying", replayBatch[i].seq);
+                        ESP_LOGW(TAG, "Replay batch PUBACK timeout (%zu/%zu acked) -> retrying", ackedCount, count);
                         vTaskDelay(pdMS_TO_TICKS(500));
-                        break;
                     }
                 }
                 break;
@@ -244,8 +308,9 @@ ComponentHandler::commTask(void *pvParameters) {
                     break;
                 }
 
-                // If a gap opened (e.g., transient queue drop), switch back to REPLAYING
-                if (liveReading.seq > ctx->storage->lastAckedSeq() + 1) {
+                // Only switch back to REPLAYING if there are actually unacked rows persisted on SD/SPIFFS.
+                // With a 30s persist interval, intermediate 1 Hz seq numbers are not written to disk.
+                if (liveReading.seq > ctx->storage->lastAckedSeq() + 1 && ctx->storage->unackedCount() > 0) {
                     state = CommState::REPLAYING;
                     break;
                 }
@@ -255,6 +320,7 @@ ComponentHandler::commTask(void *pvParameters) {
                 } else {
                     ESP_LOGW(TAG, "MQTT live ack failed at seq=%" PRIu32 " -> buffering", liveReading.seq);
                     state = CommState::OFFLINE;
+                    vTaskDelay(pdMS_TO_TICKS(1000));
                 }
                 break;
             }
@@ -327,7 +393,7 @@ ComponentHandler::displayTask(void *pvParameters) {
         status.wifiConnected = (ctx->wifiManager != nullptr) && ctx->wifiManager->isConnected();
         status.mqttConnected = (ctx->mqttClient != nullptr) && ctx->mqttClient->isConnected();
         status.replaying     = ctx->isReplaying.load();
-        status.bufferedCount = (ctx->storage != nullptr) ? ctx->storage->unackedCount() : 0;
+        status.bufferedCount = (ctx->storage != nullptr) ? ctx->storage->bufferedCount() : 0;
 
         const reading_t snap = ctx->latestReading;
         status.latestSeq     = snap.seq;
@@ -451,7 +517,7 @@ ComponentHandler::run() {
                 snap.storageLabel     = snap.sdCardOk
                     ? "SD"
                     : ((ctx->storage != nullptr && ctx->storage->isUsingFallback()) ? "SPIFFS" : "NONE");
-                snap.buffered         = (ctx->storage != nullptr) ? ctx->storage->unackedCount() : 0;
+                snap.buffered         = (ctx->storage != nullptr) ? ctx->storage->bufferedCount() : 0;
             }
             return snap;
         },

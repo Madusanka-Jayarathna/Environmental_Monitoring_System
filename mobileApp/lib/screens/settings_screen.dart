@@ -132,8 +132,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Updated ESP32 broker to $brokerUri')),
+          SnackBar(content: Text('Updated ESP32 broker to $brokerUri — reconnecting...')),
         );
+      }
+      // Give esp_mqtt_client ~2s to complete stop -> set_uri -> start -> CONNACK,
+      // then auto-refresh the status card so MQTT status matches reality.
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (mounted) {
+        await _fetchDeviceStatus();
       }
     } catch (e) {
       if (mounted) {
@@ -149,41 +155,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _fetchDeviceStatus() async {
-    final espHost = _espController.text.trim();
-    if (espHost.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter the ESP32 IP address first.')),
-      );
-      return;
-    }
-
-    final trimmedEsp = espHost.replaceAll(RegExp(r'/+$'), '');
-    final espBase = trimmedEsp.startsWith('http')
-        ? trimmedEsp
-        : 'http://$trimmedEsp';
-
     setState(() {
       _loadingStatus = true;
       _statusError = null;
     });
 
     try {
-      final res = await Dio(
-        BaseOptions(
-          connectTimeout: const Duration(seconds: 4),
-          receiveTimeout: const Duration(seconds: 4),
-        ),
-      ).get<Map<String, dynamic>>('$espBase/status');
+      final data = await widget.apiService.fetchDeviceStatus();
 
       if (!mounted) return;
       setState(() {
-        _deviceStatus = res.data;
+        _deviceStatus = data;
         _statusError = null;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _statusError = 'Failed to fetch status: $e';
+        _statusError = 'Failed to fetch status from backend: $e';
       });
     } finally {
       if (mounted) {

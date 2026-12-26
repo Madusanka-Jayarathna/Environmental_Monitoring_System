@@ -34,15 +34,37 @@ constexpr const char *TAG                = "Storage";
 constexpr const char *kMountPoint        = "/sdcard";
 constexpr const char *kSpiffsMountPoint  = "/spiffs";
 constexpr const char *kFileActive        = "/sdcard/buffer.csv";
-constexpr const char *kFileRot1          = "/sdcard/buf1.csv";
-constexpr const char *kFileRot2          = "/sdcard/buf2.csv";
 constexpr const char *kSpiffsFileActive  = "/spiffs/buffer.csv";
-constexpr const char *kSpiffsFileRot1    = "/spiffs/buf1.csv";
-constexpr const char *kSpiffsFileRot2    = "/spiffs/buf2.csv";
+
+// Oldest -> newest ring file lists (all 8.3 FATFS-safe filenames)
+constexpr size_t kSpiffsFileCount = 3;
+constexpr const char *kSpiffsFilesOldestFirst[kSpiffsFileCount] = {
+    "/spiffs/buf2.csv",
+    "/spiffs/buf1.csv",
+    kSpiffsFileActive,
+};
+
+// 9 x 1 MB = 9 MB SD ring buffer (~103,600 rows ≈ ~36 days at 30 s persist interval)
+constexpr size_t kSdFileCount = 9;
+constexpr const char *kSdFilesOldestFirst[kSdFileCount] = {
+    "/sdcard/buf8.csv",
+    "/sdcard/buf7.csv",
+    "/sdcard/buf6.csv",
+    "/sdcard/buf5.csv",
+    "/sdcard/buf4.csv",
+    "/sdcard/buf3.csv",
+    "/sdcard/buf2.csv",
+    "/sdcard/buf1.csv",
+    kFileActive,
+};
+
+constexpr size_t kMaxMergeBatch = 16;
 constexpr const char *kNvsNs             = "storage";
 constexpr const char *kNvsKeySeq         = "last_seq";
 constexpr const char *kNvsKeyAckSeq      = "last_ack_seq";
-constexpr int64_t     kSdRetryIntervalUs = 30 * 1000 * 1000; 
+constexpr int64_t     kSdRetryIntervalUs    = 30 * 1000 * 1000;
+constexpr int64_t     kPersistIntervalUs    = 30 * 1000 * 1000;
+constexpr int64_t     kNvsPersistIntervalUs = 60 * 1000 * 1000;
 } // namespace
 
 
@@ -65,6 +87,12 @@ Storage::~Storage() {
     }
 
     if (_nvsHandle != 0) {
+        if (_persistedSeq != _lastNvsSeqValue) {
+            persistU32ToNvs(kNvsKeySeq, _persistedSeq);
+        }
+        if (_ackedSeq != _lastNvsAckValue) {
+            persistU32ToNvs(kNvsKeyAckSeq, _ackedSeq);
+        }
         nvs_close(_nvsHandle);
         _nvsHandle = 0;
     }
@@ -77,16 +105,6 @@ Storage::~Storage() {
 const char *
 Storage::activePath() const {
     return _isMounted ? kFileActive : kSpiffsFileActive;
-}
-
-const char *
-Storage::rot1Path() const {
-    return _isMounted ? kFileRot1 : kSpiffsFileRot1;
-}
-
-const char *
-Storage::rot2Path() const {
-    return _isMounted ? kFileRot2 : kSpiffsFileRot2;
 }
 
 size_t
@@ -112,8 +130,23 @@ Storage::init() {
 
     // F11: Do NOT fail boot if SD card is absent; fall back to SPIFFS and log warning[span_2](start_span)[span_2](end_span)
     if (!mountSdCard()) {
-        ESP_LOGW(TAG, "init - SD card absent at boot -> falling back to SPIFFS (%s)", kSpiffsMountPoint);
+        ESP_LOGW(TAG, "init - SD card absent at boot -> falling back to SPIFFS (%s, 30s write interval)", kSpiffsMountPoint);
         _lastSdRetryUs = esp_timer_get_time();
+    }
+
+    recoverMaxSeqFromStorage();
+
+    // Guard against last_ack_seq getting ahead of last_seq (which would silently skip
+    // live publishing until seq catches up to last_ack_seq).
+    if (_ackedSeq > _persistedSeq) {
+        ESP_LOGW(TAG, "init - last_ack_seq (%" PRIu32 ") > last_seq (%" PRIu32 ") -> advancing nextSeq",
+                 _ackedSeq, _persistedSeq);
+        _persistedSeq = _ackedSeq;
+        _nextSeq      = _ackedSeq;
+        if (persistU32ToNvs(kNvsKeySeq, _persistedSeq)) {
+            _lastNvsSeqValue = _persistedSeq;
+            _lastNvsSeqPersistUs = esp_timer_get_time();
+        }
     }
 
     if (!openActiveFile()) {
@@ -160,19 +193,75 @@ Storage::initNvs() {
         return false;
     }
 
-    // Guard against last_ack_seq getting ahead of last_seq (which would silently skip
-    // live publishing until seq catches up to last_ack_seq).
-    if (_ackedSeq > _persistedSeq) {
-        ESP_LOGW(TAG, "initNvs - last_ack_seq (%" PRIu32 ") > last_seq (%" PRIu32 ") -> advancing nextSeq",
-                 _ackedSeq, _persistedSeq);
-        _persistedSeq = _ackedSeq;
-        _nextSeq      = _ackedSeq;
-        persistU32ToNvs(kNvsKeySeq, _persistedSeq);
+    const int64_t nowUs = esp_timer_get_time();
+    _lastNvsSeqValue     = _persistedSeq;
+    _lastNvsAckValue     = _ackedSeq;
+    _lastNvsSeqPersistUs = nowUs;
+    _lastNvsAckPersistUs = nowUs;
+
+    ESP_LOGI(TAG, "initNvs - Recovered last_seq=%" PRIu32 ", last_ack_seq=%" PRIu32 " (unacked=%" PRIu32 ", NVS checkpoint=%ds)",
+             _persistedSeq, _ackedSeq, unackedCount(), static_cast<int>(kNvsPersistIntervalUs / 1000000));
+    return true;
+}
+
+uint32_t
+Storage::readMaxSeqFromTail(const char *path) {
+    struct stat st{};
+    if (stat(path, &st) != 0 || st.st_size <= 0) {
+        return 0;
     }
 
-    ESP_LOGI(TAG, "initNvs - Recovered last_seq=%" PRIu32 ", last_ack_seq=%" PRIu32 " (unacked=%" PRIu32 ")",
-             _persistedSeq, _ackedSeq, unackedCount());
-    return true;
+    std::FILE *fp = std::fopen(path, "r");
+    if (fp == nullptr) {
+        return 0;
+    }
+
+    constexpr long kTailBytes = 1024;
+    const bool seekedIntoMiddle = (st.st_size > kTailBytes);
+    if (seekedIntoMiddle) {
+        std::fseek(fp, st.st_size - kTailBytes, SEEK_SET);
+    }
+
+    char line[320];
+    if (seekedIntoMiddle && std::fgets(line, sizeof(line), fp) == nullptr) {
+        std::fclose(fp);
+        return 0;
+    }
+
+    uint32_t maxSeq = 0;
+    while (std::fgets(line, sizeof(line), fp) != nullptr) {
+        uint32_t seq = 0;
+        if (std::sscanf(line, "%" SCNu32 ",", &seq) == 1 && seq > maxSeq) {
+            maxSeq = seq;
+        }
+    }
+
+    std::fclose(fp);
+    return maxSeq;
+}
+
+void
+Storage::recoverMaxSeqFromStorage() {
+    uint32_t diskMaxSeq = 0;
+    if (_spiffsMounted) {
+        const uint32_t spiffsMax = readMaxSeqFromTail(kSpiffsFileActive);
+        if (spiffsMax > diskMaxSeq) {
+            diskMaxSeq = spiffsMax;
+        }
+    }
+    if (_isMounted) {
+        const uint32_t sdMax = readMaxSeqFromTail(kFileActive);
+        if (sdMax > diskMaxSeq) {
+            diskMaxSeq = sdMax;
+        }
+    }
+
+    if (diskMaxSeq > _persistedSeq) {
+        ESP_LOGI(TAG, "recoverMaxSeqFromStorage - Advancing seq from %" PRIu32 " to %" PRIu32 " (recovered from CSV tail)",
+                 _persistedSeq, diskMaxSeq);
+        _persistedSeq = diskMaxSeq;
+        _nextSeq      = diskMaxSeq;
+    }
 }
 
 bool
@@ -291,6 +380,7 @@ Storage::switchToFallback(const char *reason) {
         _activeFile = nullptr;
     }
     unmountSdCard();
+    resetReplayCursor();
     _lastSdRetryUs = esp_timer_get_time();
     openActiveFile();
 }
@@ -346,14 +436,18 @@ Storage::rotateIfNeeded() {
         _activeFile = nullptr;
     }
 
-    const char *r1 = rot1Path();
-    const char *r2 = rot2Path();
-    unlink(r2);
-    rename(r1, r2);
-    unlink(r1);
-    if (rename(path, r1) != 0) {
-        ESP_LOGE(TAG, "rotateIfNeeded - Rename failed (errno=%d)", errno);
+    const char *const *ringFiles = _isMounted ? kSdFilesOldestFirst : kSpiffsFilesOldestFirst;
+    const size_t ringCount = _isMounted ? kSdFileCount : kSpiffsFileCount;
+
+    unlink(ringFiles[0]);
+    for (size_t i = 0; i + 1 < ringCount; ++i) {
+        unlink(ringFiles[i]);
+        if (rename(ringFiles[i + 1], ringFiles[i]) != 0 && errno != ENOENT) {
+            ESP_LOGE(TAG, "rotateIfNeeded - Rename %s -> %s failed (errno=%d)",
+                     ringFiles[i + 1], ringFiles[i], errno);
+        }
     }
+    resetReplayCursor();
 
     openActiveFile();
 }
@@ -364,7 +458,7 @@ Storage::nextSeq() {
 }
 
 bool
-Storage::appendReading(const reading_t &reading) {
+Storage::appendReading(const reading_t &reading, bool countAsBuffered) {
     if ((!_isMounted && !_spiffsMounted) || _mutex == nullptr) {
         return false;
     }
@@ -372,15 +466,24 @@ Storage::appendReading(const reading_t &reading) {
     xSemaphoreTake(static_cast<SemaphoreHandle_t>(_mutex), portMAX_DELAY);
 
     // Periodically attempt to remount SD card if currently running on SPIFFS fallback[span_3](start_span)[span_3](end_span)
+    const int64_t nowUs = esp_timer_get_time();
     if (!_isMounted) {
-        const int64_t nowUs = esp_timer_get_time();
         if ((nowUs - _lastSdRetryUs) >= kSdRetryIntervalUs) {
             _lastSdRetryUs = nowUs;
             if (mountSdCard()) {
-                ESP_LOGI(TAG, "SD card reconnected! Switching active buffer from SPIFFS back to %s", kMountPoint);
+                ESP_LOGI(TAG, "SD card reconnected! Switching active buffer from SPIFFS back to %s (30s persist interval)", kMountPoint);
+                _lastPersistWriteUs = 0;
+                resetReplayCursor();
                 openActiveFile();
             }
         }
+    }
+
+    // Reduce flash/SD wear: persist to SD or SPIFFS at most once every 30 s.
+    // Live 1 Hz MQTT publishing still proceeds through publishQueue.
+    if (_lastPersistWriteUs != 0 && (nowUs - _lastPersistWriteUs) < kPersistIntervalUs) {
+        xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
+        return true;
     }
 
     rotateIfNeeded();
@@ -418,6 +521,17 @@ Storage::appendReading(const reading_t &reading) {
                     break;
                 }
             }
+            if (written > 0 && r.epoch_s > 0) {
+                const int tw = std::fprintf(
+                    fp,
+                    "%sts=%" PRId64,
+                    (r.metricCount == 0) ? "" : ";",
+                    r.epoch_s
+                );
+                if (tw <= 0) {
+                    written = -1;
+                }
+            }
             if (written > 0 && std::fputc('\n', fp) == EOF) {
                 written = -1;
             }
@@ -440,6 +554,22 @@ Storage::appendReading(const reading_t &reading) {
         }
     }
 
+    if (ok) {
+        _lastPersistWriteUs = nowUs;
+        _persistedSeq = reading.seq;
+        if (countAsBuffered) {
+            ++_bufferedRows;
+        }
+
+        if (_persistedSeq != _lastNvsSeqValue &&
+            (nowUs - _lastNvsSeqPersistUs) >= kNvsPersistIntervalUs) {
+            if (persistU32ToNvs(kNvsKeySeq, _persistedSeq)) {
+                _lastNvsSeqValue = _persistedSeq;
+                _lastNvsSeqPersistUs = nowUs;
+            }
+        }
+    }
+
     xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
 
     if (!ok) {
@@ -447,11 +577,7 @@ Storage::appendReading(const reading_t &reading) {
         return false;
     }
 
-    if (persistU32ToNvs(kNvsKeySeq, reading.seq)) {
-        _persistedSeq = reading.seq;
-        return true;
-    }
-    return false;
+    return true;
 }
 
 bool
@@ -459,15 +585,78 @@ Storage::commitAckedSeq(uint32_t seq) {
     if (seq <= _ackedSeq) {
         return true; // Already acked
     }
-    if (persistU32ToNvs(kNvsKeyAckSeq, seq)) {
-        _ackedSeq = seq;
-        return true;
+
+    if (_mutex != nullptr) {
+        xSemaphoreTake(static_cast<SemaphoreHandle_t>(_mutex), portMAX_DELAY);
     }
-    return false;
+
+    if (seq > _ackedSeq) {
+        _ackedSeq = seq;
+        const int64_t nowUs = esp_timer_get_time();
+        if (_ackedSeq != _lastNvsAckValue &&
+            (nowUs - _lastNvsAckPersistUs) >= kNvsPersistIntervalUs) {
+            if (persistU32ToNvs(kNvsKeyAckSeq, _ackedSeq)) {
+                _lastNvsAckValue = _ackedSeq;
+                _lastNvsAckPersistUs = nowUs;
+            }
+        }
+    }
+
+    if (_mutex != nullptr) {
+        xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
+    }
+    return true;
+}
+
+void
+Storage::onReplayedAcked(size_t count) {
+    if (count == 0) {
+        return;
+    }
+    if (_mutex != nullptr) {
+        xSemaphoreTake(static_cast<SemaphoreHandle_t>(_mutex), portMAX_DELAY);
+    }
+    const uint32_t dec = static_cast<uint32_t>(count);
+    _bufferedRows = (_bufferedRows > dec) ? (_bufferedRows - dec) : 0;
+    if (_mutex != nullptr) {
+        xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
+    }
+}
+
+void
+Storage::resetBufferedRows() {
+    if (_mutex != nullptr) {
+        xSemaphoreTake(static_cast<SemaphoreHandle_t>(_mutex), portMAX_DELAY);
+    }
+    _bufferedRows = 0;
+    if (_mutex != nullptr) {
+        xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
+    }
+}
+
+void
+Storage::resetReplayCursor() {
+    _spiffsCursor  = {};
+    _sdCursor      = {};
+    _mergeActive   = false;
+    _mergeAfterSeq = 0;
 }
 
 size_t
-Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuffer, size_t maxCount) {
+Storage::readFileAfterSeq(
+    const char *path,
+    size_t fileIdx,
+    uint32_t afterSeq,
+    long startOffset,
+    long *endOffset,
+    reading_t *outBuffer,
+    size_t *outFileIdx,
+    long *outStartOffsets,
+    size_t maxCount
+) {
+    if (endOffset != nullptr) {
+        *endOffset = 0;
+    }
     if (maxCount == 0) {
         return 0;
     }
@@ -477,12 +666,22 @@ Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuf
         return 0; // Rotated archive does not exist yet
     }
 
+    if (startOffset > 0 && std::fseek(fp, startOffset, SEEK_SET) != 0) {
+        startOffset = 0;
+        std::fseek(fp, 0, SEEK_SET);
+    }
+
     size_t count = 0;
     size_t linesRead = 0;
     size_t parseFail = 0;
     uint32_t maxSeqSeen = 0;
     char line[320];
-    while (count < maxCount && std::fgets(line, sizeof(line), fp) != nullptr) {
+
+    while (count < maxCount) {
+        const long lineStart = std::ftell(fp);
+        if (std::fgets(line, sizeof(line), fp) == nullptr) {
+            break;
+        }
         ++linesRead;
         reading_t r{};
         int offset = 0;
@@ -495,7 +694,7 @@ Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuf
             &offset
         );
         if (parsed != 3) {
-            if (linesRead > 1) {
+            if (linesRead > 1 || startOffset > 0) {
                 ++parseFail;
             }
             continue;
@@ -518,16 +717,31 @@ Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuf
                     char *eq = std::strchr(token, '=');
                     if (eq != nullptr) {
                         *eq = '\0';
-                        r.addMetric(token, std::strtof(eq + 1, nullptr));
+                        if (std::strcmp(token, "ts") == 0) {
+                            r.epoch_s = std::strtoll(eq + 1, nullptr, 10);
+                        } else {
+                            r.addMetric(token, std::strtof(eq + 1, nullptr));
+                        }
                     }
                     token = std::strtok(nullptr, ",;\r\n");
                 }
+            }
+            if (outFileIdx != nullptr) {
+                outFileIdx[count] = fileIdx;
+            }
+            if (outStartOffsets != nullptr) {
+                outStartOffsets[count] = (lineStart >= 0) ? lineStart : 0;
             }
             outBuffer[count++] = r;
         }
     }
 
-    if (count == 0 && linesRead > 0) {
+    if (endOffset != nullptr) {
+        const long pos = std::ftell(fp);
+        *endOffset = (pos >= 0) ? pos : 0;
+    }
+
+    if (count == 0 && linesRead > 0 && startOffset == 0) {
         ESP_LOGW(TAG, "readFileAfterSeq(%s, after=%" PRIu32 ") -> 0 matches (lines=%zu, parseFail=%zu, maxSeq=%" PRIu32 ")",
                  path, afterSeq, linesRead, parseFail, maxSeqSeen);
     }
@@ -537,9 +751,68 @@ Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuf
 }
 
 size_t
+Storage::readStreamChunk(
+    const char *const *filesOldestFirst,
+    size_t fileCount,
+    StreamCursor &cursor,
+    uint32_t afterSeq,
+    reading_t *outBuffer,
+    size_t *outFileIdx,
+    long *outStartOffsets,
+    size_t maxCount,
+    size_t &nextFileIdx,
+    long &nextOffset
+) {
+    size_t startIdx = 0;
+    long startOffset = 0;
+    if (cursor.valid && cursor.fileIdx < fileCount && cursor.afterSeq <= afterSeq) {
+        startIdx = cursor.fileIdx;
+        startOffset = cursor.offset;
+    }
+
+    size_t total = 0;
+    nextFileIdx = startIdx;
+    nextOffset = 0;
+
+    for (size_t i = startIdx; i < fileCount; ++i) {
+        if (total >= maxCount) {
+            break;
+        }
+        const uint32_t cursorSeq = (total > 0) ? outBuffer[total - 1].seq : afterSeq;
+        long endOffset = 0;
+        const long fileStartOffset = (i == startIdx) ? startOffset : 0;
+        const size_t got = readFileAfterSeq(
+            filesOldestFirst[i],
+            i,
+            cursorSeq,
+            fileStartOffset,
+            &endOffset,
+            outBuffer + total,
+            outFileIdx + total,
+            outStartOffsets + total,
+            maxCount - total
+        );
+        total += got;
+        if (total >= maxCount) {
+            nextFileIdx = i;
+            nextOffset = endOffset;
+            break;
+        }
+        nextFileIdx = i + 1;
+        nextOffset = 0;
+    }
+
+    return total;
+}
+
+size_t
 Storage::readUnackedChunk(uint32_t afterSeq, reading_t *outBuffer, size_t maxCount) {
     if ((!_isMounted && !_spiffsMounted) || _mutex == nullptr || outBuffer == nullptr || maxCount == 0) {
         return 0;
+    }
+
+    if (maxCount > kMaxMergeBatch) {
+        maxCount = kMaxMergeBatch;
     }
 
     xSemaphoreTake(static_cast<SemaphoreHandle_t>(_mutex), portMAX_DELAY);
@@ -556,19 +829,97 @@ Storage::readUnackedChunk(uint32_t afterSeq, reading_t *outBuffer, size_t maxCou
         }
     }
 
-    size_t total = 0;
-    // Scan both SPIFFS fallback files and SD ring files oldest-first
-    const char *filesOldestFirst[] = {
-        kSpiffsFileRot2, kSpiffsFileRot1, kSpiffsFileActive,
-        kFileRot2, kFileRot1, kFileActive
-    };
+    if (!_mergeActive || afterSeq != _mergeAfterSeq) {
+        resetReplayCursor();
+    }
 
-    for (const char *path : filesOldestFirst) {
-        if (total >= maxCount) {
-            break;
+    // Static merge buffers protected by _mutex (zero heap alloc, zero task stack growth)
+    static reading_t spiffsBuf[kMaxMergeBatch];
+    static size_t    spiffsFileIdx[kMaxMergeBatch];
+    static long      spiffsOffsets[kMaxMergeBatch];
+
+    static reading_t sdBuf[kMaxMergeBatch];
+    static size_t    sdFileIdx[kMaxMergeBatch];
+    static long      sdOffsets[kMaxMergeBatch];
+
+    size_t spiffsNextFile = 0;
+    long   spiffsNextOff  = 0;
+    size_t spiffsCount = 0;
+    if (_spiffsMounted) {
+        spiffsCount = readStreamChunk(
+            kSpiffsFilesOldestFirst, kSpiffsFileCount, _spiffsCursor,
+            afterSeq, spiffsBuf, spiffsFileIdx, spiffsOffsets, maxCount,
+            spiffsNextFile, spiffsNextOff
+        );
+    }
+
+    size_t sdNextFile = 0;
+    long   sdNextOff  = 0;
+    size_t sdCount = 0;
+    if (_isMounted) {
+        sdCount = readStreamChunk(
+            kSdFilesOldestFirst, kSdFileCount, _sdCursor,
+            afterSeq, sdBuf, sdFileIdx, sdOffsets, maxCount,
+            sdNextFile, sdNextOff
+        );
+    }
+
+    // Two-pointer merge in strictly ascending seq order (deduplicates equal seq)
+    size_t si = 0;
+    size_t di = 0;
+    size_t total = 0;
+    while (total < maxCount && (si < spiffsCount || di < sdCount)) {
+        if (si < spiffsCount && (di >= sdCount || spiffsBuf[si].seq < sdBuf[di].seq)) {
+            outBuffer[total++] = spiffsBuf[si++];
+        } else if (di < sdCount && (si >= spiffsCount || sdBuf[di].seq < spiffsBuf[si].seq)) {
+            outBuffer[total++] = sdBuf[di++];
+        } else {
+            // Same seq present in both stores -> emit once, advance both
+            outBuffer[total++] = sdBuf[di++];
+            ++si;
         }
-        const uint32_t cursorSeq = (total > 0) ? outBuffer[total - 1].seq : afterSeq;
-        total += readFileAfterSeq(path, cursorSeq, outBuffer + total, maxCount - total);
+    }
+
+    if (total > 0) {
+        const uint32_t lastSeq = outBuffer[total - 1].seq;
+
+        auto updateCursor = [lastSeq](StreamCursor &cur, size_t consumed, size_t count,
+                                      size_t fileCount, const size_t *itemFiles, const long *itemOffs,
+                                      size_t nextFile, long nextOff) {
+            if (count == 0) {
+                cur.valid = false;
+                return;
+            }
+            if (consumed == 0) {
+                // None consumed -> keep cursor at exact start of first unconsumed item
+                cur.valid    = true;
+                cur.fileIdx  = itemFiles[0];
+                cur.offset   = itemOffs[0];
+                cur.afterSeq = lastSeq;
+            } else if (consumed < count) {
+                // Partially consumed -> park cursor at exact start of next unconsumed item
+                cur.valid    = true;
+                cur.fileIdx  = itemFiles[consumed];
+                cur.offset   = itemOffs[consumed];
+                cur.afterSeq = lastSeq;
+            } else {
+                // All consumed -> advance cursor to end of last scanned position
+                cur.valid    = (nextFile < fileCount);
+                cur.fileIdx  = nextFile;
+                cur.offset   = nextOff;
+                cur.afterSeq = lastSeq;
+            }
+        };
+
+        updateCursor(_spiffsCursor, si, spiffsCount, kSpiffsFileCount,
+                     spiffsFileIdx, spiffsOffsets, spiffsNextFile, spiffsNextOff);
+        updateCursor(_sdCursor, di, sdCount, kSdFileCount,
+                     sdFileIdx, sdOffsets, sdNextFile, sdNextOff);
+
+        _mergeActive   = true;
+        _mergeAfterSeq = lastSeq;
+    } else {
+        resetReplayCursor();
     }
 
     if (reopenAfterScan) {

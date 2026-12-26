@@ -29,6 +29,7 @@ struct reading_t {
 
     uint32_t seq;
     uint32_t timestamp_ms;
+    int64_t  epoch_s;
     uint32_t flags;
     float    score;
     uint8_t  metricCount;

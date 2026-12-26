@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -14,10 +15,19 @@ namespace FIRMWARE {
 namespace NETWORK {
 
 struct MqttClientImpl {
+    static constexpr size_t     kMaxPipelineBatch   = 16;
+
     MqttClient::Option          _opt{};
     char                        _brokerUri[128]     = {};
     esp_mqtt_client_handle_t    _client = nullptr;
     SemaphoreHandle_t           _pubackSem = nullptr;
+    SemaphoreHandle_t           _batchDoneSem = nullptr;
+    portMUX_TYPE                _batchLock          = portMUX_INITIALIZER_UNLOCKED;
+    int                         _batchMsgIds[kMaxPipelineBatch] = {};
+    bool                        _batchAcked[kMaxPipelineBatch]  = {};
+    size_t                      _batchSize          = 0;
+    size_t                      _batchPending       = 0;
+    bool                        _batchActive        = false;
     std::atomic<bool>           _connected{false};
     std::atomic<bool>           _started{false};
     std::atomic<uint32_t>       _connectCount{0};
