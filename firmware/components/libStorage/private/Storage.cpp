@@ -42,7 +42,7 @@ constexpr const char *kSpiffsFileRot2    = "/spiffs/buf2.csv";
 constexpr const char *kNvsNs             = "storage";
 constexpr const char *kNvsKeySeq         = "last_seq";
 constexpr const char *kNvsKeyAckSeq      = "last_ack_seq";
-constexpr int64_t     kSdRetryIntervalUs = 5 * 1000 * 1000; 
+constexpr int64_t     kSdRetryIntervalUs = 30 * 1000 * 1000; 
 } // namespace
 
 
@@ -158,6 +158,16 @@ Storage::initNvs() {
     } else {
         ESP_LOGE(TAG, "initNvs - Failed reading %s: %s", kNvsKeyAckSeq, esp_err_to_name(err));
         return false;
+    }
+
+    // Guard against last_ack_seq getting ahead of last_seq (which would silently skip
+    // live publishing until seq catches up to last_ack_seq).
+    if (_ackedSeq > _persistedSeq) {
+        ESP_LOGW(TAG, "initNvs - last_ack_seq (%" PRIu32 ") > last_seq (%" PRIu32 ") -> advancing nextSeq",
+                 _ackedSeq, _persistedSeq);
+        _persistedSeq = _ackedSeq;
+        _nextSeq      = _ackedSeq;
+        persistU32ToNvs(kNvsKeySeq, _persistedSeq);
     }
 
     ESP_LOGI(TAG, "initNvs - Recovered last_seq=%" PRIu32 ", last_ack_seq=%" PRIu32 " (unacked=%" PRIu32 ")",
@@ -385,7 +395,7 @@ Storage::appendReading(const reading_t &reading) {
         }
     }
 
-    auto formatCsvLine = [](FILE *fp, const reading_t &r) -> bool {
+    auto formatCsvLine = [this](FILE *fp, const reading_t &r) -> bool {
         int written = std::fprintf(
             fp,
             "%" PRIu32 ",%" PRIu32 ",0x%04" PRIX32 ",%.6f,",
@@ -412,7 +422,11 @@ Storage::appendReading(const reading_t &reading) {
                 written = -1;
             }
         }
-        return (written > 0) && (std::fflush(fp) == 0) && (fsync(fileno(fp)) == 0);
+        if (written <= 0 || std::fflush(fp) != 0) {
+            return false;
+        }
+        const int syncRet = fsync(fileno(fp));
+        return _isMounted ? (syncRet == 0) : true;
     };
 
     auto *activeFile = static_cast<FILE *>(_activeFile);
@@ -464,8 +478,12 @@ Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuf
     }
 
     size_t count = 0;
+    size_t linesRead = 0;
+    size_t parseFail = 0;
+    uint32_t maxSeqSeen = 0;
     char line[320];
     while (count < maxCount && std::fgets(line, sizeof(line), fp) != nullptr) {
+        ++linesRead;
         reading_t r{};
         int offset = 0;
         const int parsed = std::sscanf(
@@ -476,7 +494,16 @@ Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuf
             &r.flags,
             &offset
         );
-        if (parsed == 3 && r.seq > afterSeq) {
+        if (parsed != 3) {
+            if (linesRead > 1) {
+                ++parseFail;
+            }
+            continue;
+        }
+        if (r.seq > maxSeqSeen) {
+            maxSeqSeen = r.seq;
+        }
+        if (r.seq > afterSeq) {
             if (offset > 0) {
                 char *cursor = line + offset;
                 float score = 0.0f;
@@ -500,6 +527,11 @@ Storage::readFileAfterSeq(const char *path, uint32_t afterSeq, reading_t *outBuf
         }
     }
 
+    if (count == 0 && linesRead > 0) {
+        ESP_LOGW(TAG, "readFileAfterSeq(%s, after=%" PRIu32 ") -> 0 matches (lines=%zu, parseFail=%zu, maxSeq=%" PRIu32 ")",
+                 path, afterSeq, linesRead, parseFail, maxSeqSeen);
+    }
+
     std::fclose(fp);
     return count;
 }
@@ -512,9 +544,16 @@ Storage::readUnackedChunk(uint32_t afterSeq, reading_t *outBuffer, size_t maxCou
 
     xSemaphoreTake(static_cast<SemaphoreHandle_t>(_mutex), portMAX_DELAY);
 
-    // Flush active file so any buffered stdio bytes are visible to fopen("r")
+    // Flush active file so any buffered stdio bytes are visible to fopen("r").
+    // On SPIFFS, close the append handle during scan so the reader sees all newly written bytes.
+    const bool reopenAfterScan = (!_isMounted && _activeFile != nullptr);
     if (_activeFile != nullptr) {
-        std::fflush(static_cast<FILE *>(_activeFile));
+        auto *activeFile = static_cast<FILE *>(_activeFile);
+        std::fflush(activeFile);
+        if (reopenAfterScan) {
+            std::fclose(activeFile);
+            _activeFile = nullptr;
+        }
     }
 
     size_t total = 0;
@@ -530,6 +569,10 @@ Storage::readUnackedChunk(uint32_t afterSeq, reading_t *outBuffer, size_t maxCou
         }
         const uint32_t cursorSeq = (total > 0) ? outBuffer[total - 1].seq : afterSeq;
         total += readFileAfterSeq(path, cursorSeq, outBuffer + total, maxCount - total);
+    }
+
+    if (reopenAfterScan) {
+        openActiveFile();
     }
 
     xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));

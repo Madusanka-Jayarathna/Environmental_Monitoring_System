@@ -46,11 +46,13 @@ enum HistoryMetric {
 class HistoryScreen extends StatefulWidget {
   final ApiService apiService;
   final EnvRepository repository;
+  final VoidCallback onOpenInfo;
 
   const HistoryScreen({
     super.key,
     required this.apiService,
     required this.repository,
+    required this.onOpenInfo,
   });
 
   @override
@@ -58,8 +60,11 @@ class HistoryScreen extends StatefulWidget {
 }
 
 class _HistoryScreenState extends State<HistoryScreen> {
-  static const Color _accent = Color(0xFF95008D);
-  static const Color _chartLine = Color(0xFFFF5722);
+  static const Color _headerBg = Color(0xFF5A2A82);
+  static const Color _accent = Color(0xFF6D28D9);
+  static const Color _chartLine = Color(0xFF6D28D9);
+  static const Color _cardBorder = Color(0xFFE5DDF0);
+  static const Color _badgeBg = Color(0xFFF0ECF6);
 
   HistoryRange _selectedRange = HistoryRange.last7Days;
   HistoryMetric _selectedMetric = HistoryMetric.temp;
@@ -170,44 +175,87 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Widget build(BuildContext context) {
     final chronological = _readingsNewestFirst.reversed.toList();
 
-    return SafeArea(
-      child: RefreshIndicator(
-        color: _accent,
-        onRefresh: _fetchReadings,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-          children: [
-          GestureDetector(
-            onLongPress: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) =>
-                      SmokeTestScreen(apiService: widget.apiService),
-                ),
-              );
-            },
-            child: const Text(
-              'Farm Sensor History',
-              style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w800,
-                color: Color(0xFF111111),
-                letterSpacing: -0.5,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          color: _headerBg,
+          child: SafeArea(
+            bottom: false,
+            child: Container(
+              height: 64,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.asset(
+                      'icons/AppIcon_header.png',
+                      width: 32,
+                      height: 32,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: GestureDetector(
+                      onLongPress: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                SmokeTestScreen(apiService: widget.apiService),
+                          ),
+                        );
+                      },
+                      child: const Text(
+                        'History',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                          letterSpacing: -0.3,
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'About',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    icon: Icon(
+                      Icons.info_outline,
+                      size: 22,
+                      color: Colors.white.withValues(alpha: 0.9),
+                    ),
+                    onPressed: widget.onOpenInfo,
+                  ),
+                ],
               ),
             ),
           ),
-          const SizedBox(height: 16),
-          _buildFilterCard(),
-          const SizedBox(height: 16),
-          _buildChartCard(chronological),
-          const SizedBox(height: 20),
-          _buildHistoryLogHeader(),
-          const SizedBox(height: 8),
-          _buildHistoryLogList(),
-          ],
         ),
-      ),
+        Expanded(
+          child: RefreshIndicator(
+            color: _accent,
+            onRefresh: _fetchReadings,
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+              children: [
+                _buildFilterCard(),
+                const SizedBox(height: 16),
+                _buildChartCard(chronological),
+                const SizedBox(height: 20),
+                _buildHistoryLogHeader(),
+                const SizedBox(height: 8),
+                _buildHistoryLogList(),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -219,50 +267,56 @@ class _HistoryScreenState extends State<HistoryScreen> {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
+        border: Border.all(color: _cardBorder),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x0A000000),
-            blurRadius: 8,
-            offset: Offset(0, 2),
+            color: Color(0x0A5A2A82),
+            blurRadius: 12,
+            offset: Offset(0, 4),
           ),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: HistoryRange.values.map((range) {
-              final selected = _selectedRange == range;
-              return ChoiceChip(
-                label: Text(
+          DropdownButtonFormField<HistoryRange>(
+            initialValue: _selectedRange,
+            decoration: InputDecoration(
+              labelText: 'Time Range',
+              labelStyle: const TextStyle(color: Color(0xFF5E556B)),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: _cardBorder),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: _accent),
+              ),
+            ),
+            items: HistoryRange.values.map((range) {
+              return DropdownMenuItem<HistoryRange>(
+                value: range,
+                child: Text(
                   range.label,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: selected ? Colors.white : const Color(0xFF111111),
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFF1E1030),
                   ),
                 ),
-                selected: selected,
-                showCheckmark: false,
-                selectedColor: _accent,
-                backgroundColor: Colors.white,
-                side: BorderSide(
-                  color: selected ? _accent : const Color(0xFFD1D5DB),
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                onSelected: (_) {
-                  setState(() {
-                    _selectedRange = range;
-                  });
-                  _loadFromCache();
-                },
               );
             }).toList(),
+            onChanged: (range) {
+              if (range == null) return;
+              setState(() {
+                _selectedRange = range;
+              });
+              _loadFromCache();
+            },
           ),
           const SizedBox(height: 12),
           Opacity(
@@ -274,7 +328,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
-                    color: Color(0xFF111111),
+                    color: Color(0xFF1E1030),
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -291,7 +345,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
-                    color: Color(0xFF111111),
+                    color: Color(0xFF1E1030),
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -345,12 +399,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
+        border: Border.all(color: _cardBorder),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x0A000000),
-            blurRadius: 8,
-            offset: Offset(0, 2),
+            color: Color(0x0A5A2A82),
+            blurRadius: 12,
+            offset: Offset(0, 4),
           ),
         ],
       ),
@@ -362,7 +416,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             style: const TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.w700,
-              color: Color(0xFF111111),
+              color: Color(0xFF1E1030),
             ),
           ),
           const SizedBox(height: 12),
@@ -372,15 +426,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
               child: Center(
                 child: Text(
                   'Need at least 2 readings in this range to plot.',
-                  style: TextStyle(color: Color(0xFF666666)),
+                  style: TextStyle(color: Color(0xFF5E556B)),
                 ),
               ),
             )
           else
-            SizedBox(
-              height: 190,
-              child: _buildLineChart(chronological),
-            ),
+            SizedBox(height: 190, child: _buildLineChart(chronological)),
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
@@ -393,21 +444,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: selected
-                        ? const Color(0xFF1B4332)
-                        : const Color(0xFF111111),
+                    color: selected ? _accent : const Color(0xFF1E1030),
                   ),
                 ),
                 selected: selected,
                 showCheckmark: true,
-                checkmarkColor: const Color(0xFF1B4332),
-                selectedColor: const Color(0xFFD8EFE4),
+                checkmarkColor: _accent,
+                selectedColor: _badgeBg,
                 backgroundColor: Colors.white,
-                side: BorderSide(
-                  color: selected
-                      ? const Color(0xFF95D5B2)
-                      : const Color(0xFFD1D5DB),
-                ),
+                side: BorderSide(color: selected ? _accent : _cardBorder),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
                 ),
@@ -484,14 +529,16 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final maxX = bounds.end.millisecondsSinceEpoch.toDouble();
     final spanX = (maxX - minX).clamp(1.0, double.infinity);
 
-    final spots = _downsampleToSpots(points, minX, maxX)
-        .where((s) => s.x >= minX && s.x <= maxX)
-        .toList();
+    final spots = _downsampleToSpots(
+      points,
+      minX,
+      maxX,
+    ).where((s) => s.x >= minX && s.x <= maxX).toList();
     if (spots.isEmpty) {
       return const Center(
         child: Text(
           'No readings in this window.',
-          style: TextStyle(color: Color(0xFF666666)),
+          style: TextStyle(color: Color(0xFF5E556B)),
         ),
       );
     }
@@ -508,7 +555,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final xInterval = spanX / 4.0;
 
     return LineChart(
-      key: ValueKey('${_selectedRange.name}_${_selectedMetric.name}_${spots.length}'),
+      key: ValueKey(
+        '${_selectedRange.name}_${_selectedMetric.name}_${spots.length}',
+      ),
       LineChartData(
         clipData: const FlClipData.all(),
         minX: minX,
@@ -519,9 +568,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
           touchTooltipData: LineTouchTooltipData(
             getTooltipItems: (touchedSpots) {
               return touchedSpots.map((spot) {
-                final dt = DateTime.fromMillisecondsSinceEpoch(
-                  spot.x.toInt(),
-                ).toLocal();
+                final dt = DateTime.fromMillisecondsSinceEpoch(spot.x.toInt())
+                    .toLocal();
                 return LineTooltipItem(
                   '${formatHm(dt)}\n'
                   '${spot.y.toStringAsFixed(1)} ${_selectedMetric.unit}',
@@ -578,7 +626,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     _formatAxisTimestamp(value, spanX),
                     style: const TextStyle(
                       fontSize: 11,
-                      color: Color(0xFF666666),
+                      color: Color(0xFF5E556B),
                     ),
                   ),
                 );
@@ -621,13 +669,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
           style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w700,
-            color: Color(0xFF111111),
+            color: Color(0xFF1E1030),
           ),
         ),
         const SizedBox(height: 2),
         Text(
           'Showing ${_readingsNewestFirst.length} readings',
-          style: const TextStyle(fontSize: 13, color: Color(0xFF666666)),
+          style: const TextStyle(fontSize: 13, color: Color(0xFF5E556B)),
         ),
       ],
     );
@@ -640,7 +688,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         child: Center(
           child: Text(
             'No readings found for this range.',
-            style: TextStyle(color: Color(0xFF666666)),
+            style: TextStyle(color: Color(0xFF5E556B)),
           ),
         ),
       );
@@ -664,7 +712,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     style: const TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFF111111),
+                      color: Color(0xFF1E1030),
                     ),
                   ),
                   const SizedBox(height: 3),
@@ -675,19 +723,29 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     'M: ${r.moisture.toStringAsFixed(1)}%',
                     style: const TextStyle(
                       fontSize: 12,
-                      color: Color(0xFF666666),
+                      color: Color(0xFF5E556B),
                     ),
                   ),
                 ],
               ),
             ),
             const SizedBox(width: 8),
-            Icon(
-              r.anomaly ? Icons.cancel : Icons.check_circle,
-              color: r.anomaly
-                  ? const Color(0xFFDC2626)
-                  : const Color(0xFF16A34A),
-              size: 22,
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: r.anomaly
+                    ? const Color(0xFFFEE2E2)
+                    : const Color(0xFFDCFCE7),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                r.anomaly ? Icons.warning_amber_rounded : Icons.check_rounded,
+                color: r.anomaly
+                    ? const Color(0xFFC81E1E)
+                    : const Color(0xFF16A34A),
+                size: 19,
+              ),
             ),
           ],
         );
@@ -724,14 +782,14 @@ class _DateField extends StatelessWidget {
             Expanded(
               child: Text(
                 label,
-                style: const TextStyle(fontSize: 12, color: Color(0xFF111111)),
+                style: const TextStyle(fontSize: 12, color: Color(0xFF1E1030)),
                 overflow: TextOverflow.ellipsis,
               ),
             ),
             const Icon(
               Icons.calendar_today_outlined,
               size: 15,
-              color: Color(0xFF666666),
+              color: Color(0xFF5E556B),
             ),
           ],
         ),

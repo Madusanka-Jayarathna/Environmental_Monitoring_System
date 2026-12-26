@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -13,6 +12,7 @@ import '../services/ws_service.dart';
 import '../sync/sync_engine.dart';
 import 'dashboard_screen.dart';
 import 'history_screen.dart';
+import 'settings_screen.dart';
 
 class HomeShell extends StatefulWidget {
   final ApiService apiService;
@@ -33,8 +33,8 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  static const Color _accent = Color(0xFF95008D);
-  static const Color _inactive = Color(0xFF555555);
+  static const Color _accent = Color(0xFF6D28D9);
+  static const Color _inactive = Color(0xFF5E556B);
 
   int _selectedIndex = 0;
 
@@ -202,96 +202,74 @@ class _HomeShellState extends State<HomeShell> {
     _wsService.connect();
   }
 
-  Future<void> _showSettingsDialog() async {
-    final savedEspHost = await AppDatabase.instance.getEsp32Host() ?? '';
-    if (!mounted) return;
-    final backendController = TextEditingController(
-      text: widget.apiService.baseUrl,
-    );
-    final espController = TextEditingController(text: savedEspHost);
-
-    final result = await showDialog<({String backendUrl, String espHost})>(
+  Future<void> _showAboutDialog() async {
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Backend & ESP32 Settings'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: Color(0xFFE5DDF0)),
+        ),
+        title: Row(
           children: [
-            TextField(
-              controller: backendController,
-              decoration: const InputDecoration(
-                labelText: 'Backend Base URL',
-                hintText: 'http://172.20.10.4:8000',
-                border: OutlineInputBorder(),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset(
+                'icons/AppIcon_header.png',
+                width: 34,
+                height: 34,
+                fit: BoxFit.cover,
               ),
-              keyboardType: TextInputType.url,
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: espController,
-              decoration: const InputDecoration(
-                labelText: 'ESP32 IP (optional, updates MQTT)',
-                hintText: '192.168.1.7',
-                border: OutlineInputBorder(),
+            const SizedBox(width: 10),
+            const Text(
+              'FarmSmith',
+              style: TextStyle(
+                color: Color(0xFF1E1030),
+                fontWeight: FontWeight.bold,
+                fontSize: 18,
               ),
-              keyboardType: TextInputType.url,
+            ),
+          ],
+        ),
+        content: const Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'FarmSmith Environmental Monitoring System',
+              style: TextStyle(
+                color: Color(0xFF1E1030),
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
+              ),
+            ),
+            SizedBox(height: 8),
+            Text(
+              'Developed by Madusanka Jayarathna.\n\n'
+              'Edge-first IoT monitoring platform powered by ESP32, '
+              'TinyML anomaly detection, MQTT, FastAPI, PostgreSQL, and Flutter.',
+              style: TextStyle(
+                color: Color(0xFF5E556B),
+                fontSize: 13,
+                height: 1.4,
+              ),
             ),
           ],
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: _accent,
               foregroundColor: Colors.white,
             ),
-            onPressed: () => Navigator.of(ctx).pop((
-              backendUrl: backendController.text.trim(),
-              espHost: espController.text.trim(),
-            )),
-            child: const Text('Save'),
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
           ),
         ],
       ),
     );
-
-    if (result == null || result.backendUrl.isEmpty || !mounted) return;
-
-    widget.apiService.updateBaseUrl(result.backendUrl);
-    await AppDatabase.instance.setBackendUrl(result.backendUrl);
-    await AppDatabase.instance.setEsp32Host(result.espHost);
-    _wsService.connect();
-    unawaited(widget.syncEngine.syncNow(reason: 'settings_url_change'));
-
-    if (result.espHost.isNotEmpty) {
-      final hostUri = Uri.tryParse(result.backendUrl);
-      final brokerHost = hostUri?.host ?? '';
-      if (brokerHost.isNotEmpty) {
-        final espBase = result.espHost.startsWith('http')
-            ? result.espHost
-            : 'http://${result.espHost}';
-        final brokerUri = 'mqtt://$brokerHost:1883';
-        try {
-          await Dio(
-            BaseOptions(connectTimeout: const Duration(seconds: 4)),
-          ).post<dynamic>('$espBase/config', data: {'broker_uri': brokerUri});
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Updated ESP32 broker to $brokerUri')),
-            );
-          }
-        } catch (e) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Saved Backend URL; ESP32 update failed: $e')),
-            );
-          }
-        }
-      }
-    }
   }
 
   @override
@@ -318,18 +296,25 @@ class _HomeShellState extends State<HomeShell> {
               if (!mounted) return;
               setState(() => _alertHistory = []);
             },
-            onOpenSettings: _showSettingsDialog,
+            onOpenInfo: _showAboutDialog,
           ),
           HistoryScreen(
             apiService: widget.apiService,
             repository: widget.repository,
+            onOpenInfo: _showAboutDialog,
+          ),
+          SettingsScreen(
+            apiService: widget.apiService,
+            wsService: _wsService,
+            syncEngine: widget.syncEngine,
+            onOpenInfo: _showAboutDialog,
           ),
         ],
       ),
       bottomNavigationBar: Container(
         decoration: const BoxDecoration(
           color: Colors.white,
-          border: Border(top: BorderSide(color: Color(0xFFE5E7EB))),
+          border: Border(top: BorderSide(color: Color(0xFFE5DDF0))),
         ),
         child: SafeArea(
           top: false,
@@ -354,6 +339,15 @@ class _HomeShellState extends State<HomeShell> {
                   accentColor: _accent,
                   inactiveColor: _inactive,
                   onTap: () => setState(() => _selectedIndex = 1),
+                ),
+                _NavTab(
+                  icon: Icons.settings,
+                  outlinedIcon: Icons.settings_outlined,
+                  label: 'Settings',
+                  selected: _selectedIndex == 2,
+                  accentColor: _accent,
+                  inactiveColor: _inactive,
+                  onTap: () => setState(() => _selectedIndex = 2),
                 ),
               ],
             ),

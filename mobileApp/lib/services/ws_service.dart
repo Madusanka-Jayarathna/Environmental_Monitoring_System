@@ -47,23 +47,40 @@ class WsService {
     debugPrint('[WsService] Connecting to $wsUri ...');
 
     try {
-      _channel = WebSocketChannel.connect(wsUri);
-      _setConnected(true);
-      _backoffSeconds = 1;
+      final channel = WebSocketChannel.connect(wsUri);
+      _channel = channel;
 
-      _pingTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-        try {
-          _channel?.sink.add('ping');
-        } catch (_) {}
-      });
+      // Wait for the actual WebSocket handshake before reporting Online
+      // (prevents Online <-> Offline flicker when backend is unreachable).
+      unawaited(
+        channel.ready.then((_) {
+          if (_disposed || _channel != channel) return;
+          _backoffSeconds = 1;
+          _setConnected(true);
 
-      _subscription = _channel!.stream.listen(
+          _pingTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+            try {
+              if (_channel == channel) {
+                channel.sink.add('ping');
+              }
+            } catch (_) {}
+          });
+        }).catchError((Object error) {
+          if (_disposed || _channel != channel) return;
+          debugPrint('[WsService] Handshake failed: $error');
+          _handleDisconnect();
+        }),
+      );
+
+      _subscription = channel.stream.listen(
         _handleMessage,
         onError: (Object error) {
+          if (_disposed || _channel != channel) return;
           debugPrint('[WsService] Stream error: $error');
           _handleDisconnect();
         },
         onDone: () {
+          if (_disposed || _channel != channel) return;
           debugPrint('[WsService] Connection closed');
           _handleDisconnect();
         },

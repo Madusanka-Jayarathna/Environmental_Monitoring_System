@@ -203,6 +203,13 @@ ComponentHandler::commTask(void *pvParameters) {
                 const size_t count = ctx->storage->readUnackedChunk(afterSeq, replayBatch, 16);
 
                 if (count == 0) {
+                    const uint32_t persisted = ctx->storage->lastPersistedSeq();
+                    if (persisted > afterSeq) {
+                        ESP_LOGW(TAG, "No readable buffered rows after seq=%" PRIu32
+                                      " (persisted=%" PRIu32 ") -> advancing ack cursor to resume LIVE",
+                                 afterSeq, persisted);
+                        ctx->storage->commitAckedSeq(persisted);
+                    }
                     while (xQueueReceive(ctx->publishQueue, &liveReading, 0) == pdPASS) {}
                     state = CommState::LIVE;
                     ESP_LOGI(TAG, "comm_task state -> LIVE (caught up at seq=%" PRIu32 ")", ctx->storage->lastAckedSeq());
@@ -428,6 +435,28 @@ ComponentHandler::run() {
         .publishQueue   = _publishQueue,
         .latestReading  = {}
     };
+
+    configServer.setStatusCallback(
+        [](void *rawCtx) -> FIRMWARE::NETWORK::DeviceStatusSnapshot {
+            auto *ctx = static_cast<TaskContext *>(rawCtx);
+            FIRMWARE::NETWORK::DeviceStatusSnapshot snap{};
+            snap.uptimeSec = static_cast<uint32_t>(esp_timer_get_time() / 1000000ULL);
+            if (ctx != nullptr) {
+                const uint32_t flags = ctx->latestReading.flags;
+                snap.airSensorOk      = (flags & (1U << 0)) == 0;
+                snap.moistureSensorOk = (flags & (1U << 1)) == 0;
+                snap.sdCardOk         = (ctx->storage != nullptr) && ctx->storage->isMounted();
+                snap.wifiOk           = (ctx->wifiManager != nullptr) && ctx->wifiManager->isConnected();
+                snap.cloudServerOk    = (ctx->mqttClient != nullptr) && ctx->mqttClient->isConnected();
+                snap.storageLabel     = snap.sdCardOk
+                    ? "SD"
+                    : ((ctx->storage != nullptr && ctx->storage->isUsingFallback()) ? "SPIFFS" : "NONE");
+                snap.buffered         = (ctx->storage != nullptr) ? ctx->storage->unackedCount() : 0;
+            }
+            return snap;
+        },
+        &taskCtx
+    );
 
     ESP_LOGI(TAG, "Creating wifi_task, storage_task, sensor_task, comm_task and inference_task");
     xTaskCreatePinnedToCore(wifiTask, "wifi_task", 4096, &taskCtx, 5, nullptr, tskNO_AFFINITY);

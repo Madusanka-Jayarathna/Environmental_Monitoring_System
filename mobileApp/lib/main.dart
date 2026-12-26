@@ -40,11 +40,14 @@ class EnvMonitorApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Environmental Monitor',
+      title: 'FarmSmith',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF95008D)),
-        scaffoldBackgroundColor: const Color(0xFFF5F5F7),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF5A2A82),
+          primary: const Color(0xFF6D28D9),
+        ),
+        scaffoldBackgroundColor: const Color(0xFFF6F3FA),
         useMaterial3: true,
       ),
       home: HomeShell(

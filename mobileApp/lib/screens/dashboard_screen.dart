@@ -20,7 +20,7 @@ class DashboardScreen extends StatelessWidget {
   final Future<void> Function() onRefresh;
   final VoidCallback onDismissBanner;
   final Future<void> Function() onClearAlerts;
-  final VoidCallback onOpenSettings;
+  final VoidCallback onOpenInfo;
 
   const DashboardScreen({
     super.key,
@@ -35,10 +35,13 @@ class DashboardScreen extends StatelessWidget {
     required this.onRefresh,
     required this.onDismissBanner,
     required this.onClearAlerts,
-    required this.onOpenSettings,
+    required this.onOpenInfo,
   });
 
-  static const Color _accent = Color(0xFF95008D);
+  static const Color _headerBg = Color(0xFF5A2A82);
+  static const Color _accent = Color(0xFF6D28D9);
+  static const Color _cardBorder = Color(0xFFE5DDF0);
+  static const Color _badgeBg = Color(0xFFF0ECF6);
 
   @override
   Widget build(BuildContext context) {
@@ -46,91 +49,107 @@ class DashboardScreen extends StatelessWidget {
         ? readingsNewestFirst.first
         : null;
 
-    return SafeArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: GestureDetector(
-                    onLongPress: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) =>
-                              SmokeTestScreen(apiService: apiService),
-                        ),
-                      );
-                    },
-                    child: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        'Farm Sensor Dashboard',
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          color: _headerBg,
+          child: SafeArea(
+            bottom: false,
+            child: Container(
+              height: 64,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.asset(
+                      'icons/AppIcon_header.png',
+                      width: 32,
+                      height: 32,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: GestureDetector(
+                      onLongPress: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                SmokeTestScreen(apiService: apiService),
+                          ),
+                        );
+                      },
+                      child: const Text(
+                        'Dashboard',
                         maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 25,
+                          fontSize: 20,
                           fontWeight: FontWeight.bold,
-                          color: Color(0xFF111111),
-                          letterSpacing: -0.5,
+                          color: Colors.white,
+                          letterSpacing: -0.3,
                         ),
                       ),
                     ),
                   ),
-                ),
-                IconButton(
-                  tooltip: 'Settings',
-                  icon: const Icon(
-                    Icons.settings_outlined,
-                    color: Color(0xFF555555),
-                  ),
-                  onPressed: onOpenSettings,
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: RefreshIndicator(
-              color: _accent,
-              onRefresh: onRefresh,
-              child: initialLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : SingleChildScrollView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (activeAnomalyBanner != null) ...[
-                            _AnomalyBannerCard(
-                              alert: activeAnomalyBanner!,
-                              reading: activeAnomalyReading ?? latest,
-                              onDismiss: onDismissBanner,
-                            ),
-                            const SizedBox(height: 14),
-                          ],
-                          _SyncStatusPill(
-                            isOnline: isOnline,
-                            lastSyncedAt: lastSyncedAt,
-                          ),
-                          const SizedBox(height: 14),
-                          _SampleMetadataRow(latest: latest),
-                          const SizedBox(height: 14),
-                          _SensorGrid(latest: latest),
-                          const SizedBox(height: 22),
-                          _AlertHistorySection(
-                            alerts: alertHistory,
-                            onClear: onClearAlerts,
-                          ),
-                        ],
-                      ),
+                  IconButton(
+                    tooltip: 'About',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    icon: Icon(
+                      Icons.info_outline,
+                      size: 22,
+                      color: Colors.white.withValues(alpha: 0.9),
                     ),
+                    onPressed: onOpenInfo,
+                  ),
+                ],
+              ),
             ),
           ),
-        ],
-      ),
+        ),
+        Expanded(
+          child: RefreshIndicator(
+            color: _accent,
+            onRefresh: onRefresh,
+            child: initialLoading
+                ? const Center(child: CircularProgressIndicator())
+                : SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (activeAnomalyBanner != null) ...[
+                          _AnomalyBannerCard(
+                            alert: activeAnomalyBanner!,
+                            reading: activeAnomalyReading ?? latest,
+                            onDismiss: onDismissBanner,
+                          ),
+                          const SizedBox(height: 14),
+                        ],
+                        _SyncStatusPill(
+                          isOnline: isOnline,
+                          lastSyncedAt: lastSyncedAt,
+                          latestReadingTs: latest?.ts,
+                        ),
+                        const SizedBox(height: 14),
+                        _SampleMetadataRow(latest: latest),
+                        const SizedBox(height: 14),
+                        _SensorGrid(latest: latest),
+                        const SizedBox(height: 22),
+                        _AlertHistorySection(
+                          alerts: alertHistory,
+                          onClear: onClearAlerts,
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -138,10 +157,12 @@ class DashboardScreen extends StatelessWidget {
 class _SyncStatusPill extends StatefulWidget {
   final bool isOnline;
   final DateTime? lastSyncedAt;
+  final DateTime? latestReadingTs;
 
   const _SyncStatusPill({
     required this.isOnline,
     required this.lastSyncedAt,
+    required this.latestReadingTs,
   });
 
   @override
@@ -149,13 +170,15 @@ class _SyncStatusPill extends StatefulWidget {
 }
 
 class _SyncStatusPillState extends State<_SyncStatusPill> {
+  static const Duration _espOnlineThreshold = Duration(seconds: 15);
   Timer? _ticker;
 
   @override
   void initState() {
     super.initState();
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && widget.lastSyncedAt != null) {
+      if (mounted &&
+          (widget.lastSyncedAt != null || widget.latestReadingTs != null)) {
         setState(() {});
       }
     });
@@ -167,46 +190,90 @@ class _SyncStatusPillState extends State<_SyncStatusPill> {
     super.dispose();
   }
 
+  bool get _espOnline {
+    if (!widget.isOnline || widget.latestReadingTs == null) return false;
+    final age = DateTime.now().toUtc().difference(
+      widget.latestReadingTs!.toUtc(),
+    );
+    return !age.isNegative ? age <= _espOnlineThreshold : true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final statusColor = widget.isOnline
         ? const Color(0xFF16A34A)
         : const Color(0xFFDC2626);
+    final espColor = _espOnline
+        ? const Color(0xFF16A34A)
+        : const Color(0xFFDC2626);
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFFECECEF),
+        color: Colors.white,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFDCDCE0)),
+        border: Border.all(color: DashboardScreen._cardBorder),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A5A2A82),
+            blurRadius: 12,
+            offset: Offset(0, 4),
+          ),
+        ],
       ),
-      child: Row(
+      child: Column(
         children: [
-          Container(
-            width: 9,
-            height: 9,
-            decoration: BoxDecoration(
-              color: statusColor,
-              shape: BoxShape.circle,
-            ),
+          Row(
+            children: [
+              Container(
+                width: 9,
+                height: 9,
+                decoration: BoxDecoration(
+                  color: statusColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                widget.isOnline ? 'Online' : 'Offline',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: statusColor,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                'Last Synced: ${formatRelativeTime(widget.lastSyncedAt)}',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF1E1030),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          Text(
-            widget.isOnline ? 'Online' : 'Offline',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: statusColor,
-            ),
-          ),
-          const Spacer(),
-          Text(
-            'Last Synced: ${formatRelativeTime(widget.lastSyncedAt)}',
-            style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: Color(0xFF111111),
-            ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: espColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                _espOnline ? 'ESP32: Online' : 'ESP32: Offline',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: espColor,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -226,7 +293,7 @@ class _SampleMetadataRow extends StatelessWidget {
         const Icon(
           Icons.calendar_today_outlined,
           size: 16,
-          color: Color(0xFF666666),
+          color: Color(0xFF5E556B),
         ),
         const SizedBox(width: 6),
         Expanded(
@@ -235,23 +302,19 @@ class _SampleMetadataRow extends StatelessWidget {
             style: const TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w500,
-              color: Color(0xFF111111),
+              color: Color(0xFF1E1030),
             ),
             overflow: TextOverflow.ellipsis,
           ),
         ),
-        const Icon(
-          Icons.access_time,
-          size: 16,
-          color: Color(0xFF666666),
-        ),
+        const Icon(Icons.access_time, size: 16, color: Color(0xFF5E556B)),
         const SizedBox(width: 6),
         Text(
           latest != null ? 'Time: ${formatHms(latest!.ts)}' : 'Time: --:--:--',
           style: const TextStyle(
             fontSize: 14,
             fontWeight: FontWeight.w500,
-            color: Color(0xFF111111),
+            color: Color(0xFF1E1030),
           ),
         ),
       ],
@@ -272,7 +335,7 @@ class _SensorGrid extends StatelessWidget {
       physics: const NeverScrollableScrollPhysics(),
       mainAxisSpacing: 12,
       crossAxisSpacing: 12,
-      childAspectRatio: 1.48,
+      childAspectRatio: 1.38,
       children: [
         _MetricCard(
           title: 'Temperature',
@@ -323,12 +386,12 @@ class _MetricCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
+        border: Border.all(color: DashboardScreen._cardBorder),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x0A000000),
-            blurRadius: 8,
-            offset: Offset(0, 2),
+            color: Color(0x0A5A2A82),
+            blurRadius: 12,
+            offset: Offset(0, 4),
           ),
         ],
       ),
@@ -338,16 +401,28 @@ class _MetricCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(icon, size: 20, color: DashboardScreen._accent),
+              Container(
+                width: 28,
+                height: 28,
+                decoration: const BoxDecoration(
+                  color: DashboardScreen._badgeBg,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, size: 16, color: DashboardScreen._accent),
+              ),
               const SizedBox(width: 6),
               Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFF111111),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF1E1030),
+                    ),
                   ),
                 ),
               ),
@@ -365,7 +440,7 @@ class _MetricCard extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 25,
                     fontWeight: FontWeight.bold,
-                    color: Color(0xFF111111),
+                    color: Color(0xFF1E1030),
                     letterSpacing: -0.5,
                   ),
                 ),
@@ -375,7 +450,7 @@ class _MetricCard extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
-                    color: Color(0xFF666666),
+                    color: Color(0xFF5E556B),
                   ),
                 ),
               ],
@@ -542,10 +617,7 @@ class _BannerReadingLine extends StatelessWidget {
       children: [
         Icon(icon, color: Colors.white, size: 14),
         const SizedBox(width: 6),
-        Text(
-          text,
-          style: const TextStyle(color: Colors.white, fontSize: 12.5),
-        ),
+        Text(text, style: const TextStyle(color: Colors.white, fontSize: 12.5)),
       ],
     );
   }
@@ -555,17 +627,14 @@ class _AlertHistorySection extends StatelessWidget {
   final List<Event> alerts;
   final Future<void> Function() onClear;
 
-  const _AlertHistorySection({
-    required this.alerts,
-    required this.onClear,
-  });
+  const _AlertHistorySection({required this.alerts, required this.onClear});
 
   List<Widget> _buildAlertMetricLines(String? detail) {
     if (detail == null || detail.isEmpty) {
       return [
         const Text(
           'Abnormal sensor reading detected',
-          style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
+          style: TextStyle(fontSize: 12, color: Color(0xFF5E556B)),
         ),
       ];
     }
@@ -588,12 +657,12 @@ class _AlertHistorySection extends StatelessWidget {
         if (line1.isNotEmpty)
           Text(
             line1,
-            style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
+            style: const TextStyle(fontSize: 12, color: Color(0xFF5E556B)),
           ),
         if (line2.isNotEmpty)
           Text(
             line2,
-            style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
+            style: const TextStyle(fontSize: 12, color: Color(0xFF5E556B)),
           ),
       ];
     }
@@ -601,7 +670,7 @@ class _AlertHistorySection extends StatelessWidget {
     return [
       Text(
         detail,
-        style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
+        style: const TextStyle(fontSize: 12, color: Color(0xFF5E556B)),
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
       ),
@@ -621,7 +690,7 @@ class _AlertHistorySection extends StatelessWidget {
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.w700,
-                color: Color(0xFF111111),
+                color: Color(0xFF1E1030),
               ),
             ),
             if (alerts.isNotEmpty)
@@ -644,7 +713,7 @@ class _AlertHistorySection extends StatelessWidget {
             child: Center(
               child: Text(
                 'No anomalies detected yet.',
-                style: TextStyle(color: Color(0xFF666666)),
+                style: TextStyle(color: Color(0xFF5E556B)),
               ),
             ),
           )
@@ -656,9 +725,8 @@ class _AlertHistorySection extends StatelessWidget {
             separatorBuilder: (_, _) => const Divider(height: 16),
             itemBuilder: (context, index) {
               final alert = alerts[index];
-              final scoreMatch = RegExp(
-                r'score=([0-9.]+)',
-              ).firstMatch(alert.detail ?? '');
+              final scoreMatch = RegExp(r'score=([0-9.]+)')
+                  .firstMatch(alert.detail ?? '');
               final scorePct = scoreMatch != null
                   ? (double.tryParse(scoreMatch.group(1)!) ?? 0.0) * 100
                   : null;
@@ -668,13 +736,13 @@ class _AlertHistorySection extends StatelessWidget {
                   Container(
                     width: 36,
                     height: 36,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFECECEF),
-                      borderRadius: BorderRadius.circular(8),
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFFEE2E2),
+                      shape: BoxShape.circle,
                     ),
                     child: const Icon(
                       Icons.warning_amber_rounded,
-                      color: Color(0xFFDC2626),
+                      color: Color(0xFFC81E1E),
                       size: 20,
                     ),
                   ),
@@ -691,7 +759,7 @@ class _AlertHistorySection extends StatelessWidget {
                               style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w700,
-                                color: Color(0xFF111111),
+                                color: Color(0xFF1E1030),
                               ),
                             ),
                             if (scorePct != null)
@@ -700,7 +768,7 @@ class _AlertHistorySection extends StatelessWidget {
                                 style: const TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
-                                  color: Color(0xFF666666),
+                                  color: Color(0xFF5E556B),
                                 ),
                               ),
                           ],
@@ -710,7 +778,7 @@ class _AlertHistorySection extends StatelessWidget {
                           formatRelativeTime(alert.ts),
                           style: const TextStyle(
                             fontSize: 12,
-                            color: Color(0xFF666666),
+                            color: Color(0xFF5E556B),
                           ),
                         ),
                         const SizedBox(height: 4),

@@ -12,6 +12,7 @@
 #include "cJSON.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 namespace FIRMWARE {
 namespace NETWORK {
@@ -124,10 +125,49 @@ esp_err_t handlePostConfig(httpd_req_t *req) {
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, resp);
 }
+
+struct StatusRouteCtx {
+    StatusCallback *cbPtr = nullptr;
+    void          **ctxPtr = nullptr;
+};
+
+esp_err_t handleGetStatus(httpd_req_t *req) {
+    auto *route = static_cast<StatusRouteCtx *>(req->user_ctx);
+    DeviceStatusSnapshot snap{};
+    snap.uptimeSec = static_cast<uint32_t>(esp_timer_get_time() / 1000000ULL);
+
+    if (route != nullptr && route->cbPtr != nullptr && *route->cbPtr != nullptr) {
+        snap = (*route->cbPtr)(route->ctxPtr != nullptr ? *route->ctxPtr : nullptr);
+    }
+
+    char resp[256];
+    std::snprintf(
+        resp, sizeof(resp),
+        "{\"air_sensor\":%s,\"moisture_sensor\":%s,\"sd_card\":%s,"
+        "\"wifi\":%s,\"cloud_server\":%s,\"storage\":\"%s\","
+        "\"buffered\":%u,\"uptime_s\":%u}",
+        snap.airSensorOk ? "true" : "false",
+        snap.moistureSensorOk ? "true" : "false",
+        snap.sdCardOk ? "true" : "false",
+        snap.wifiOk ? "true" : "false",
+        snap.cloudServerOk ? "true" : "false",
+        snap.storageLabel != nullptr ? snap.storageLabel : "UNKNOWN",
+        static_cast<unsigned>(snap.buffered),
+        static_cast<unsigned>(snap.uptimeSec)
+    );
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, resp);
+}
 } // namespace
 
 ConfigHttpServer::~ConfigHttpServer() {
     stop();
+}
+
+void
+ConfigHttpServer::setStatusCallback(StatusCallback cb, void *ctx) {
+    _statusCb = cb;
+    _statusCtx = ctx;
 }
 
 bool
@@ -136,6 +176,10 @@ ConfigHttpServer::start(MqttClient *mqttClient) {
         return true;
     }
     _mqttClient = mqttClient;
+
+    static StatusRouteCtx statusRouteCtx;
+    statusRouteCtx.cbPtr = &_statusCb;
+    statusRouteCtx.ctxPtr = &_statusCtx;
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 4096;
@@ -153,6 +197,12 @@ ConfigHttpServer::start(MqttClient *mqttClient) {
         .handler  = handleGetRoot,
         .user_ctx = _mqttClient,
     };
+    const httpd_uri_t getStatus = {
+        .uri      = "/status",
+        .method   = HTTP_GET,
+        .handler  = handleGetStatus,
+        .user_ctx = &statusRouteCtx,
+    };
     const httpd_uri_t postConfig = {
         .uri      = "/config",
         .method   = HTTP_POST,
@@ -161,10 +211,11 @@ ConfigHttpServer::start(MqttClient *mqttClient) {
     };
 
     httpd_register_uri_handler(server, &getRoot);
+    httpd_register_uri_handler(server, &getStatus);
     httpd_register_uri_handler(server, &postConfig);
     _server = server;
 
-    ESP_LOGI(TAG, "start - Config HTTP server listening on port %d (GET /, POST /config)", config.server_port);
+    ESP_LOGI(TAG, "start - Config HTTP server listening on port %d (GET /, GET /status, POST /config)", config.server_port);
     return true;
 }
 
