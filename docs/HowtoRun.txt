@@ -1,9 +1,23 @@
+Edge/Sensor Device (Hardware)
+-----------------------------------
 idf.py build
 idf.py -p <port> flash monitor
 
-colima start
-docker compose up -d
-docker exec -it env_mon_mosquitto mosquitto_sub -h localhost -t 'farm/#' -v
-docker exec -it env_mon_postgres psql -U env_user -d env_monitoring -c "SELECT * FROM readings ORDER BY seq DESC LIMIT 5;"
-localhost:8000/readings?limit=50
 
+Backend
+-----------------------------------
+colima start
+docker compose up -d --build
+docker exec -it env_mon_mosquitto mosquitto_sub -h localhost -t 'farm/#' -v : subscribe to mqtt with verbose or/and
+open -a '<BROWSER>' <PROJECT_DIR>//experiments/Scripts/ws_live.html         : probe html for backend visualization or/and
+python3 <PROJECT_DIR>//experiments/Scripts/ws_probe.py                      : probe for backend visualization
+
+
+Mobile App
+-----------------------------------
+flutter devices --launch <EMU_ID>
+flutter run                         : run on Emulator
+
+flutter run -d <mobilePhone_ID>     : install in Android & ios(need enabling SB)
+
+flutter build apk --release	        : create app 

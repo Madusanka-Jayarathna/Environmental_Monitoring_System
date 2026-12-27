@@ -51,6 +51,8 @@ public:
 private:
     bool initNvs();
     void recoverMaxSeqFromStorage();
+    uint32_t countRowsAfterSeq(const char *path, uint32_t afterSeq);
+    void recoverBufferedCount();
     bool persistU32ToNvs(const char *key, uint32_t value);
     bool mountSpiffs();
     bool mountSdCard();

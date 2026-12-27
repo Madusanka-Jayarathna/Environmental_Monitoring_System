@@ -1,0 +1,13 @@
+Project Title: Edge-First Environmental Monitoring System for Remote Agricultural Sites
+
+Module: MCS4302 Mobile Computing Project
+
+Group Member 1:
+Name: Madusanka Jayarathna
+Student ID: 24440396
+
+GitHub Repository URL (tagged v1.0-final):
+[INSERT REGISTERED PRIVATE GITHUB REPOSITORY URL]
+
+Unlisted YouTube Demonstration Video URL:
+[INSERT UNLISTED YOUTUBE VIDEO URL]

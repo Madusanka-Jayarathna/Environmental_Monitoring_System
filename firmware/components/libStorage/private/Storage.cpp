@@ -149,6 +149,8 @@ Storage::init() {
         }
     }
 
+    recoverBufferedCount();
+
     if (!openActiveFile()) {
         return false;
     }
@@ -262,6 +264,50 @@ Storage::recoverMaxSeqFromStorage() {
         _persistedSeq = diskMaxSeq;
         _nextSeq      = diskMaxSeq;
     }
+}
+
+uint32_t
+Storage::countRowsAfterSeq(const char *path, uint32_t afterSeq) {
+    // Fast skip: if the file doesn't exist or its tail seq is already acked, skip full scan.
+    const uint32_t tailMax = readMaxSeqFromTail(path);
+    if (tailMax == 0 || tailMax <= afterSeq) {
+        return 0;
+    }
+
+    std::FILE *fp = std::fopen(path, "r");
+    if (fp == nullptr) {
+        return 0;
+    }
+
+    uint32_t count = 0;
+    char line[320];
+    while (std::fgets(line, sizeof(line), fp) != nullptr) {
+        uint32_t seq = 0;
+        if (std::sscanf(line, "%" SCNu32 ",", &seq) == 1 && seq > afterSeq) {
+            ++count;
+        }
+    }
+
+    std::fclose(fp);
+    return count;
+}
+
+void
+Storage::recoverBufferedCount() {
+    uint32_t total = 0;
+    if (_spiffsMounted) {
+        for (const char *path : kSpiffsFilesOldestFirst) {
+            total += countRowsAfterSeq(path, _ackedSeq);
+        }
+    }
+    if (_isMounted) {
+        for (const char *path : kSdFilesOldestFirst) {
+            total += countRowsAfterSeq(path, _ackedSeq);
+        }
+    }
+    _bufferedRows = total;
+    ESP_LOGI(TAG, "recoverBufferedCount - Recovered %" PRIu32 " buffered rows after seq=%" PRIu32,
+             _bufferedRows, _ackedSeq);
 }
 
 bool
