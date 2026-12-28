@@ -6,8 +6,13 @@ Group Member 1:
 Name: Madusanka Jayarathna
 Student ID: 24440396
 
-GitHub Repository URL (tagged v1.0-final):
-https://github.com/Madusanka-Jayarathna/Environmental_Monitoring_System.git
+GitHub Repository: 
+https://github.com/Madusanka-Jayarathna/Environmental_Monitoring_System
+
+
+Final Assessed Tag v1.0-final:
+https://github.com/Madusanka-Jayarathna/Environmental_Monitoring_System/releases/tag/v1.0-final
+
 
 Unlisted YouTube Demonstration Video URL:
 https://youtu.be/Hx3gujM9HqU

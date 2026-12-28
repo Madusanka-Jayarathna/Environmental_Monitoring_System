@@ -1,31 +1,89 @@
-Latency (Experiment E1 — "How fast is it?")
-    - Simple meaning: How long it takes to check a 60-second window of sensor data and decide if there is an anomaly. 
-    - What you compare: Running the check directly on the ESP32 (measured with esp_timer on the chip) versus sending the window over the network to your FastAPI cloud endpoint (POST /inference/cloud, measured as total round-trip time). 
-    - Why it matters: On-device detection stays fast and predictable (about 6.5–7.5 ms) regardless of Wi-Fi quality. Cloud calls add network delay, so when the link slows down, alerts slow down too.
-    - Experiment:
-        - For Edge Device : idf.py monitor --> gather reading > 30 --> calculate time between each sample and using them Mean and Deviation
-        - For Cloud Server : python3 ./experiment/Scripts/cloud_latency.py --> result dumps in ./experiment/data/e1_cloud_latency.csv --> calculate Mean and Deviation
+# Experiments & Benchmarks (`experiments/`)
 
+Scripts, raw datasets, packet captures, and plots for evaluating the edge-first monitoring architecture across latency (**E1**), bandwidth (**E2**), and intermittent-connectivity resilience (**E3**).
 
-Bandwidth (Experiment E2 — "How much data does it send?")
-    - Simple meaning: How many bytes (MB/hour) your ESP32 sends over MQTT. 
-    - What you compare: Raw streaming (sending every single reading continuously) versus edge-filtered transmission (sending anomalies immediately, and normal readings at a much lower rate)
-    - Why it matters: Remote farms often rely on weak or metered mobile connections. Sending less redundant data saves mobile data costs and reduces how hard the radio has to work.
-    - Experiment: 
-        - Gather raw data       : sudo tcpdump -i en0 port 1883 -w e2_raw_1hz.pcap
-        - Gather filtered data  : sudo tcpdump -i en0 host 192.168.1.3 and port 1883 -w e2_filtered.pcap
-        - python3 ./experiment/Scripts/e2_bandwith_calculation.py e2_raw_1hz.pcap
-        - MB/hr = (total_bytes / (duration_sec / 3600)) / (1024 * 1024)
-        - Reduction % = (1 - filtered_bytes / raw_bytes) * 100
+---
 
+## Directory Structure
 
-Resilience (Experiment E3 — "How well does it survive bad connections?")
-    - Simple meaning: Whether your system loses, scrambles, or duplicates data when Wi-Fi drops out or drops packets (simulated using Linux tc netem, e.g., 30% packet loss or long outages). 
-    - What you measure:
-    - Delivery ratio (%): How many of the readings recorded during the test actually made it into PostgreSQL. 
-    - Recovery time (s): How long it takes the ESP32 to finish replaying its buffered readings after the connection comes back. 
-    - Duplicates: Checking that no reading gets stored twice (should be 0 thanks to sequence numbers and PostgreSQL's PRIMARY KEY (node, seq)). 
-    - Delay after reconnect: How long it takes replayed readings to arrive once the link returns.
-    - Experiment:
-        - python3 experiments/Scripts/e3_resilience.py --trials 20 --outage 300 --recovery 300
-        - python3 experiments/Scripts/plot_e3.py
+```text
+experiments/
+├── README.md
+├── Scripts/
+│   ├── cloud_latency.py            # E1: Measures POST /inference/cloud RTT & server compute time
+│   ├── e2_bandwith_calculation.py  # E2: Parses .pcap files (bytes, packets, start/end, duration)
+│   ├── e3_resilience.py            # E3: Runs repeated broker outage/recovery trials and logs CSV
+│   ├── plot_e3.py                  # E3: Plots resilience summary charts from CSV
+│   ├── ws_probe.py                 # Helper: CLI WebSocket stream inspector
+│   └── ws_live.html                # Helper: Browser WebSocket live viewer
+├── data/
+│   ├── e1_edge_latency.csv         # Measured ESP32 TFLM INT8 latencies (N=33)
+│   ├── e1_cloud_latency.csv        # Measured FastAPI cloud RTT & compute latencies (N=30)
+│   └── e3_resilience.csv           # Measured outage/recovery trials (N=20, 600 s + 600 s)
+└── results/
+    ├── e1_latency_boxplot.png      # E1 box plot
+    ├── e2_raw_1hz.pcap             # E2 baseline raw 1 Hz capture
+    ├── e2_filtered.pcap            # E2 comparison capture
+    ├── e2_bandwidth_cumulative.png # E2 cumulative wire bytes chart
+    └── e3_resilience_summary.png   # E3 delivery ratio & sync recovery chart
+```
+
+---
+
+## Experiment E1 — Latency (Edge vs. Cloud)
+
+Compares on-device INT8 TinyML execution time (`esp_timer` on the ESP32) against cloud inference round-trip time (`POST /inference/cloud` on FastAPI).
+
+```bash
+# Cloud RTT (N >= 30) -> saves experiments/data/e1_cloud_latency.csv
+python3 experiments/Scripts/cloud_latency.py
+```
+
+For edge latency, capture `TinyML seq=... | latency=... us` lines from `idf.py monitor` after the 60-sample warmup window and record at least 30 samples in `experiments/data/e1_edge_latency.csv`.
+
+---
+
+## Experiment E2 — Bandwidth Consumption
+
+Measures total MQTT wire traffic (`MB/hr`) via `tcpdump` on port `1883`.
+
+```bash
+# Baseline raw 1 Hz capture
+sudo tcpdump -i en0 host <ESP32_IP> and port 1883 -w experiments/results/e2_raw_1hz.pcap
+
+# Comparison capture
+sudo tcpdump -i en0 host <ESP32_IP> and port 1883 -w experiments/results/e2_filtered.pcap
+
+# Analyze total bytes and duration
+python3 experiments/Scripts/e2_bandwith_calculation.py experiments/results/e2_raw_1hz.pcap
+python3 experiments/Scripts/e2_bandwith_calculation.py experiments/results/e2_filtered.pcap
+```
+
+Formulas:
+- `MB/hr = (total_bytes / (duration_sec / 3600)) / (1024 * 1024)`
+- `Reduction % = (1 - filtered_rate / raw_rate) * 100`
+
+> **Note:** In the current firmware build, SD/SPIFFS persistence is throttled to 30 s while live MQTT publishing (`CommState::LIVE`) remains at 1 Hz. To measure an edge-filtered uplink policy, gate `CommState::LIVE` to publish only on anomaly or a periodic heartbeat before capturing `e2_filtered.pcap`.
+
+---
+
+## Experiment E3 — Intermittent Connectivity & Resilience
+
+Evaluates delivery ratio, peak buffered count, recovery sync time, and duplicate count across repeated broker outages (no loss or duplication expected thanks to monotonic `seq` + PostgreSQL `PRIMARY KEY (node, seq)`).
+
+```bash
+# Example: 20 trials of 10-min outage + 10-min recovery (30 s persist interval)
+python3 experiments/Scripts/e3_resilience.py --trials 20 --outage 600 --recovery 600
+
+# Generate summary plots from experiments/data/e3_resilience.csv
+python3 experiments/Scripts/plot_e3.py
+```
+
+### Live Monitoring Helpers
+
+```bash
+# Terminal WebSocket probe
+python3 experiments/Scripts/ws_probe.py
+```
+
+Or open `experiments/Scripts/ws_live.html` in a browser while the backend is running.
